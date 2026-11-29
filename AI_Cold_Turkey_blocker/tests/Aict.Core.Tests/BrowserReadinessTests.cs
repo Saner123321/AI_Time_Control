@@ -16,7 +16,7 @@ namespace Aict.Core.Tests;
     }
     [TestMethod] public void HeartbeatLeaseIsBoundedAndDoesNotRenewItselfOnPolling(){
         var t=new BrowserReadinessTracker();t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge");
-        Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(0)],4000,false,null).Ready);Assert.IsFalse(t.Evaluate("Edge",true,"plan",[P(0)],5001,false,null).Ready);
+        Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(0)],4000,false,null).Ready);Assert.IsFalse(t.Evaluate("Edge",true,"plan",[P(0)],BrowserReadinessTracker.LeaseMs+1,false,null).Ready);
     }
     [TestMethod] public void NewPlanOrExplicitFailedAcknowledgementNeverReusesOldLease(){
         var t=new BrowserReadinessTracker();t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge");Assert.IsFalse(t.Evaluate("Edge",true,"new-plan",[P(0)],100,true,"Edge").Ready);
@@ -36,5 +36,12 @@ namespace Aict.Core.Tests;
     }
     [TestMethod] public void AFailedFocusedProfileCannotBorrowAnotherProfilesAcknowledgement(){
         var t=new BrowserReadinessTracker();t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge");var other=new BrowserProof("other","",true,100);Assert.IsFalse(t.Evaluate("Edge",true,"plan",[P(0,false),other],100,true,"Edge").Ready);
+    }
+    [TestMethod] public void BriefNativeReconnectKeepsVerifiedRulesButTheGraceHasAHardLimit(){
+        var t=new BrowserReadinessTracker();t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge");
+        Assert.IsTrue(t.Evaluate("Edge",true,"plan",[],15000,true,"Edge").Ready);
+        Assert.IsFalse(t.Evaluate("Edge",true,"plan",[],20001,true,"Edge").Ready);
+        Assert.IsFalse(t.Evaluate("Edge",true,"plan",[],30000,true,"Edge").Ready);
+        Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(30001)],30001,true,"Edge").Ready);
     }
 }

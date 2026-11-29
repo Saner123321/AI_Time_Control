@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 internal sealed class ViewMask:Form {
     string heading="正在验证：只遮挡观看区域",description="页面没有关闭或断网；切换到其他软件可撤掉遮挡";
+    readonly bool button;
     internal void Message(string title,string details){if(title==heading&&details==description)return;heading=title;description=details;Invalidate();}
     bool configured;
     internal int PlaceCalls {get;private set;} internal int ConfigurationWrites {get;private set;}
@@ -19,8 +20,8 @@ internal sealed class ViewMask:Form {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out ManualBrowserProbe.Rect box);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window,uint attribute,out int value,int bytes);
     protected override bool ShowWithoutActivation {get{return true;}}
-    protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x00000020|0x00000080|0x00080000;return p;}}
-    internal ViewMask(){FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;BackColor=Color.FromArgb(20,43,47);SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint,true);DoubleBuffered=true;}
+    protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x00000080|0x00080000;if(!button)p.ExStyle|=0x00000020;return p;}}
+    internal ViewMask(bool button=false){this.button=button;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;BackColor=button?Color.FromArgb(19,100,105):Color.FromArgb(20,43,47);if(button)Cursor=Cursors.Hand;SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint,true);DoubleBuffered=true;}
     internal bool CaptureExcluded {get{uint a;return GetWindowDisplayAffinity(Handle,out a)&&a==0x11;}}
     internal bool InputPassThrough {get{return (GetWindowLong(Handle,-20)&0x08080020)==0x08080020;}}
     internal bool PresentedAt(Rectangle box){
@@ -45,8 +46,13 @@ internal sealed class ViewMask:Form {
     }
     internal new void Hide(){if(!Visible)return;HideTransitions++;base.Hide();}
     protected override void OnHandleDestroyed(EventArgs e){configured=false;base.OnHandleDestroyed(e);}
-    protected override void WndProc(ref Message m){if(m.Msg==0x0084){m.Result=new IntPtr(-1);return;}base.WndProc(ref m);}
+    protected override void WndProc(ref Message m){
+        if(m.Msg==0x0084&&!button){m.Result=new IntPtr(-1);return;}
+        if(m.Msg==0x0021&&button){m.Result=new IntPtr(3);return;}
+        base.WndProc(ref m);
+    }
     protected override void OnPaint(PaintEventArgs e){PaintCalls++;base.OnPaint(e);var box=ClientRectangle;using(var font=new Font("Microsoft YaHei UI",16))using(var small=new Font("Microsoft YaHei UI",10)){
+        if(button){TextRenderer.DrawText(e.Graphics,heading,small,box,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);return;}
         TextRenderer.DrawText(e.Graphics,heading,font,new Rectangle(20,Math.Max(20,box.Height/2-45),box.Width-40,50),Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.WordBreak);
         TextRenderer.DrawText(e.Graphics,description,small,new Rectangle(20,Math.Max(75,box.Height/2+12),box.Width-40,50),Color.WhiteSmoke,TextFormatFlags.HorizontalCenter|TextFormatFlags.WordBreak);
     }}

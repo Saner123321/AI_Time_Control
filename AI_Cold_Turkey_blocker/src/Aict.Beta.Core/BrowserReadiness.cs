@@ -4,7 +4,7 @@ public sealed record BrowserReadiness(bool Ready,string Reason,long? HeartbeatAg
 // Network admission is separate from foreground usage accounting. Leases never extend
 // on evaluation alone, never transfer across plans, and use awake time across sleep.
 public sealed class BrowserReadinessTracker {
-    public const long FreshMs=3500,LeaseMs=5000,FocusGraceMs=2000;
+    public const long FreshMs=3500,LeaseMs=20000,FocusGraceMs=2000;
     sealed class State {public string Plan="";public long? VerifiedAt,FocusMissingAt;}
     readonly Dictionary<string,State> states=[];
     public BrowserReadiness Evaluate(string browser,bool required,string plan,IEnumerable<BrowserProof> profiles,long awake,bool collectorHealthy,string? foreground){

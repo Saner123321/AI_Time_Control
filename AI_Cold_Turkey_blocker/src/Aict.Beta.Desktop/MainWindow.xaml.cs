@@ -4,8 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Aict.Contracts;
 using PreviewRequest=Aict.Beta.Request;
@@ -37,12 +35,27 @@ public partial class MainWindow : Window {
     sealed record RuleEntry(RuleGroup Rule) {public override string ToString()=>Rule.Name+(Rule.Enabled?"":" · 停用");}
     public MainWindow(BetaConnection connection) {
         this.connection=connection;InitializeComponent();
+        if(AppearanceController.Instance is { } appearance)
+        {
+            appearance.Attach(this);
+            void UpdateWallpaper()
+            {
+                var settings = appearance.Current;
+                var image = appearance.HighContrast ? null : appearance.Image;
+                WholeWallpaper.Apply(settings.Scope == WallpaperScope.WholeWindow ? image : null, settings);
+                WorkspaceWallpaper.Apply(settings.Scope == WallpaperScope.Workspace ? image : null, settings);
+                SidebarWallpaper.Apply(settings.Scope == WallpaperScope.Sidebar ? image : null, settings);
+            }
+            appearance.Changed += UpdateWallpaper;
+            Closed += (_, _) => appearance.Changed -= UpdateWallpaper;
+            UpdateWallpaper();
+        }
         Sites.TextChanged+=(_,_)=>{if(Sites.IsKeyboardFocusWithin && !string.IsNullOrWhiteSpace(Sites.Text) && SiteMode.SelectedIndex==0)SiteMode.SelectedIndex=1;};Loaded+=OnLoaded;timer.Tick+=async(_,_)=>await RefreshAsync();Closed+=(_,_)=>timer.Stop();IsVisibleChanged+=async(_,_)=>{if(!IsVisible)timer.Stop();else if(uiReady){await RefreshAsync();if(IsVisible)timer.Start();}};
     }
     async void OnLoaded(object sender,RoutedEventArgs e) {
         try {
             await connection.EnsureStartedAsync();
-            Title="专注计划";if(BuildMode.HostTrial)((ComboBoxItem)AppMode.Items[2]).IsEnabled=false;ModeNotice.Text=connection.Simulated?"界面自测：不修改系统、不启用真实封锁。":"后台持续执行应用与网站规则。关闭界面不解锁；网站保护启用期间请保持浏览器组件连接。";
+            Title="专注计划";((ComboBoxItem)AppMode.Items[2]).IsEnabled=!BuildMode.HostTrial;ModeNotice.Text=connection.Simulated?"界面自测：不修改系统、不启用真实封锁。":"后台持续执行应用与网站规则。关闭界面不解锁；网站保护启用期间请保持浏览器组件连接。";
             FooterNotice.Text="当前规则在等待期间继续运行。待生效规则到期自动切换；已保存与实际执行状态分别显示。";DemoButton.Visibility=Visibility.Visible;
             DelayNotice.Text="收紧限制立即生效；包含放宽的修改按当前等待时间提交，到期自动切换。编辑待生效内容并重新提交将重新计时。";
             string names=Path.Combine(connection.DataDirectory,"app-labels.json");
@@ -58,7 +71,7 @@ public partial class MainWindow : Window {
                 Feedback.Text="已恢复更新前的网站列表和例外草稿，尚未提交。请核对时间条件，再点击提交。";
             }
             if(Environment.GetCommandLineArgs().Contains("--self-test")) await SelfTestAsync();
-        } catch(Exception ex) {Disconnected(ex);if(Environment.GetCommandLineArgs().Contains("--self-test")) {Environment.ExitCode=1;Close();}}
+        } catch(Exception ex) {Disconnected(ex);if(Environment.GetCommandLineArgs().Contains("--self-test")) {TraySelfTest.Failed(ex);Application.Current.Shutdown(1);}}
     }
     async Task<PreviewResponse> CallAsync(PreviewRequest request) {
         await calls.WaitAsync();
@@ -76,7 +89,12 @@ public partial class MainWindow : Window {
     }
     void ShowStatus(PreviewStatus status) {
         bool changed=latest?.EditToken!=status.EditToken;bool pendingFinished=editingPending && latest?.Pending is not null && status.Pending is null;latest=status;if(pendingFinished){editingPending=false;draftBase=null;}
-        BackendState.Text=status.StorageHealthy?"后台：已连接 · 持续服务":"后台：存储故障";
+        string backendText = status.StorageHealthy ? "后台：已连接 · 持续服务" : "后台：存储故障";
+        if (BackendState.Text != backendText)
+        {
+            BackendState.Text = backendText;
+            BackendState.SetResourceReference(TextBlock.ForegroundProperty, status.StorageHealthy ? "Good" : "Error");
+        }
         UsageText.Text=status.TelemetryConnected?"用量：前台采集正常":"用量：采集暂时失联，失联时间计入额度，正在重连";
         var used=status.Usage.Where(u=>u.GroupId==editing?.Id).OrderByDescending(u=>u.QuotaWindowActive).FirstOrDefault()??status.Usage.FirstOrDefault();
         if(used is {LimitTicks:{} limit})UsageText.Text+="\n"+used.QuotaWindowLabel+"\n本周期已用 "+Duration(TimeSpan.FromTicks(used.UsedTicks))+" / "+Duration(TimeSpan.FromTicks(limit))+(used.QuotaWindowActive?"":"\n当前在额度时段外");
@@ -111,12 +129,25 @@ public partial class MainWindow : Window {
     }
     string Local(DateTimeOffset value) => TimeZoneInfo.ConvertTime(value,PolicyValidation.Zone(latest?.Policy ?? new())).ToString("MM-dd HH:mm");
     PolicyConfiguration VisiblePolicy()=>editingPending && latest?.Pending is {} p?PolicyJson.Parse<PolicyConfiguration>(p.TargetJson):latest!.Policy;
-    void UpdateRuleList(){loading=true;Rules.ItemsSource=VisiblePolicy().Groups.Select(g=>new RuleEntry(g)).ToArray();RuleListCaption.Text=editingPending?"待生效的规则":"正在生效的规则";CurrentViewButton.IsEnabled=editingPending;PendingViewButton.IsEnabled=latest?.Pending is not null;loading=false;}
+    void UpdateRuleList()
+    {
+        var rows = VisiblePolicy().Groups.Select(group => new RuleEntry(group)).ToArray();
+        loading = true;
+        Rules.ItemsSource = rows;
+        Rules.SelectedItem = rows.FirstOrDefault(row => row.Rule.Id == editing?.Id);
+        RuleListCaption.Text = editingPending ? "待生效的规则" : "正在生效的规则";
+        CurrentViewButton.IsEnabled = editingPending;
+        PendingViewButton.IsEnabled = latest?.Pending is not null;
+        CurrentViewButton.Tag = !editingPending;
+        PendingViewButton.Tag = editingPending;
+        loading = false;
+    }
     void ShowCurrentRules(object sender,RoutedEventArgs e){editingPending=false;UpdateRuleList();StartDraft(VisiblePolicy().Groups.FirstOrDefault(g=>g.Id==editing?.Id)??VisiblePolicy().Groups.FirstOrDefault()??NewGroup());}
     void ShowPendingRules(object sender,RoutedEventArgs e){if(latest?.Pending is null)return;editingPending=true;UpdateRuleList();StartDraft(VisiblePolicy().Groups.FirstOrDefault(g=>g.Id==editing?.Id)??VisiblePolicy().Groups.FirstOrDefault()??NewGroup());}
     static string Duration(TimeSpan value) => value.TotalHours>=1?Math.Ceiling(value.TotalHours)+" 小时":value.TotalMinutes>=1?Math.Ceiling(value.TotalMinutes)+" 分钟":Math.Ceiling(value.TotalSeconds)+" 秒";
     void Disconnected(Exception ex) {
         BackendState.Text="后台：未连接";SubmitButton.IsEnabled=false;CancelButton.IsEnabled=false;ReviewButton.IsEnabled=false;
+        BackendState.SetResourceReference(TextBlock.ForegroundProperty, "Error");
         if(connection.IsService) ExecutionText.Text="系统执行：连接中断，当前状态尚未确认";
         Feedback.Text="连接中断，保存结果尚未确认；请重新读取后台状态。"+ex.Message;
     }
@@ -124,6 +155,9 @@ public partial class MainWindow : Window {
     void StartDraft(RuleGroup group) {
         if(latest is null) return;
         draftBase=VisiblePolicy();draftToken=latest.EditToken;editing=group;
+        loading = true;
+        Rules.SelectedItem = Rules.Items.OfType<RuleEntry>().FirstOrDefault(row => row.Rule.Id == group.Id);
+        loading = false;
         RuleName.Text=group.Name;Enabled.IsChecked=group.Enabled;LockWhile.IsChecked=group.LockWhileBlocking;
         AppMode.SelectedIndex=(int)group.ApplicationMode;SiteMode.SelectedIndex=(int)group.WebsiteMode;
         Applications.Items.Clear();foreach(string id in group.ApplicationIds) Applications.Items.Add(Entry(id));
@@ -243,6 +277,7 @@ public partial class MainWindow : Window {
         }
         var window=new Window {Owner=this,Title="完整待生效规则 · 只读预览",Width=720,Height=610,WindowStartupLocation=WindowStartupLocation.CenterOwner,
             Content=new TextBox {Text=text.ToString(),IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new Thickness(18)}};
+        Ui.Frame(window);
         window.ShowDialog();
     }
     async void AddApplication(object sender,RoutedEventArgs e) => await PickApplication(Applications);
@@ -288,6 +323,19 @@ public partial class MainWindow : Window {
     }
     async void BrowserSetup(object sender,RoutedEventArgs e)=>await ShowBrowserSetup();
     void SoftwareSettings(object sender,RoutedEventArgs e)=>new SettingsWindow(connection){Owner=this}.ShowDialog();
+    async void OpenAppearance(object sender, RoutedEventArgs e)
+    {
+        if (AppearanceController.Instance is not { } appearance) return;
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        try
+        {
+            await appearance.Ready;
+            if (IsVisible) new AppearanceWindow(appearance) { Owner = this }.ShowDialog();
+        }
+        finally { button.IsEnabled = true; }
+    }
+    void OpenAdaptiveFocus(object sender,RoutedEventArgs e)=>new FocusWindow(connection){Owner=this}.ShowDialog();
     async Task ShowBrowserSetup() {new BrowserWindow(connection){Owner=this}.ShowDialog();await RefreshAsync();}
     void Statistics(object sender,RoutedEventArgs e)=>new StatisticsWindow(connection){Owner=this}.ShowDialog();
     void Diagnostics(object sender,RoutedEventArgs e)=>new DiagnosticsWindow(connection){Owner=this}.ShowDialog();
@@ -302,11 +350,15 @@ public partial class MainWindow : Window {
         var frozen=latest.Pending;SetExceptionRows(ExceptionRowsFromDraft().Select((r,i)=>i==0?r with{Note="收藏夹入口",Group="学习资料"}:r).ToImmutableArray());await SubmitAsync();
         if(latest.Pending?.Id!=frozen.Id || latest.Pending.NotBeforeUtc!=frozen.NotBeforeUtc || exceptionRows[0].Note!="收藏夹入口")throw new InvalidOperationException("保存备注改变了等待或丢失备注");
         string output=Path.Combine(connection.BundleRoot,"ui-self-test");Directory.CreateDirectory(output);
-        async Task Render(string file){await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);UpdateLayout();var root=(FrameworkElement)Content;var bitmap=new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render(root);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bitmap));using var stream=File.Create(Path.Combine(output,file));enc.Save(stream);}
-        await Render("editor.png");QuotaHint.BringIntoView();await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);await Render("quota.png");EditorScroll.ScrollToEnd();await Render("schedule.png");
+        Task Render(string file) => AppearanceSelfTest.Render(this, Path.Combine(output, file));
+        await Render("editor.png");QuotaHint.BringIntoView();await Render("quota.png");EditorScroll.ScrollToEnd();await Render("schedule.png");
         var organizer=new ExceptionWindow(exceptionRows);organizer.TestSearch("学习资料");if(organizer.VisibleCount!=1)throw new InvalidOperationException("例外搜索未匹配分组");organizer.TestSearch("");
-        var content=(FrameworkElement)organizer.Content;organizer.Content=null;var preview=new Border{Background=Brushes.White,Child=content};preview.Measure(new Size(952,620));preview.Arrange(new Rect(0,0,952,620));preview.UpdateLayout();var picture=new RenderTargetBitmap(952,620,96,96,PixelFormats.Pbgra32);picture.Render(preview);var image=new PngBitmapEncoder();image.Frames.Add(BitmapFrame.Create(picture));using(var file=File.Create(Path.Combine(output,"exceptions.png")))image.Save(file);
-        organizer.Close();File.WriteAllText(Path.Combine(output,"result.json"),PolicyJson.Serialize(new{passed=true,customWebsites=true,quotaConfigured=true,windowQuota=true,independentQuotaSlots=2,pendingFrozen=true,exceptionNotes=true,groupSearch=true,newRulesHaveNoCycle=true,continuousModeTitle=true,systemWrites=false}));Close();
+        organizer.Owner=this;organizer.ShowActivated=false;organizer.ShowInTaskbar=false;organizer.Show();
+        await AppearanceSelfTest.Render(organizer, Path.Combine(output,"exceptions.png"));
+        organizer.Close();
+        await AppearanceSelfTest.Run(this, connection, output);
+        File.WriteAllText(Path.Combine(output,"result.json"),PolicyJson.Serialize(new{passed=true,customWebsites=true,quotaConfigured=true,windowQuota=true,independentQuotaSlots=2,pendingFrozen=true,exceptionNotes=true,groupSearch=true,newRulesHaveNoCycle=true,continuousModeTitle=true,appearance=true,systemWrites=false}));
+        Application.Current.Shutdown(0);
         void ApplicationModeForTest(){AppMode.SelectedIndex=0;}
     }
 

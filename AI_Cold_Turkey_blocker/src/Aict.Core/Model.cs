@@ -47,6 +47,7 @@ public sealed record PolicyConfiguration {
 public sealed record ActivityContext(string? ApplicationId=null, string? WebsiteDomain=null) {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? WebsiteUrl {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public ImmutableArray<string> WebsiteUrls {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool NarrowBilibiliBrowseExceptions {get;init;}
 }
 public sealed record DailyUsage(long KnownTicks=0, bool HasGap=false) {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public long GapChargedTicks {get;init;}
@@ -57,8 +58,27 @@ public sealed record DailyUsage(long KnownTicks=0, bool HasGap=false) {
 }
 public sealed record UsageLedger {
     public ImmutableDictionary<string,DailyUsage> Accounts { get; init; } = ImmutableDictionary<string,DailyUsage>.Empty;
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableDictionary<Guid,ImmutableDictionary<string,DailyUsage>>? PeerAccounts { get; init; }
     public DateTimeOffset? LastAccountedUntilUtc { get; init; }
     public DailyUsage Get(Guid group, DateOnly date,Guid? slot=null) => Accounts.GetValueOrDefault(Key(group,date,slot)) ?? new();
+    public DailyUsage GetCombined(Guid group, DateOnly day, Guid? slot=null) => Combined(Key(group,day,slot));
+    public IEnumerable<string> AccountKeys() => PeerAccounts is null
+        ? Accounts.Keys : Accounts.Keys.Concat(PeerAccounts.Values.SelectMany(p=>p.Keys)).Distinct(StringComparer.Ordinal);
+    public DailyUsage Combined(string key) {
+        var total=Accounts.GetValueOrDefault(key)??new();
+        if(PeerAccounts is null)return total;
+        foreach(var peer in PeerAccounts.Values) {
+            if(!peer.TryGetValue(key,out var part))continue;
+            bool hasGap=total.HasGap||part.HasGap;
+            total=new(checked(total.KnownTicks+part.KnownTicks),hasGap) {
+                GapChargedTicks=checked(total.GapChargedTicks+part.GapChargedTicks),
+                GapChargeComplete=hasGap&&!total.UnresolvedGap&&!part.UnresolvedGap,
+                GapEstimated=total.GapEstimated||part.GapEstimated
+            };
+        }
+        return total;
+    }
     public UsageLedger Put(Guid group, DateOnly date, DailyUsage usage,Guid? slot=null) => this with { Accounts=Accounts.SetItem(Key(group,date,slot),usage) };
     public static string Key(Guid group, DateOnly day,Guid? slot=null) => $"{group:N}/{day:yyyy-MM-dd}"+(slot is {} id?$"/{id:N}":"");
 }
@@ -97,9 +117,13 @@ public sealed record EngineSnapshot {
     public PendingChange? Pending { get; init; }
     public RuntimeClock Clock { get; init; } = new(DateTimeOffset.UnixEpoch,false);
     public System.Collections.Immutable.ImmutableArray<ApplicationTarget> Applications {get;init;}=[];
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public SyncedWebsiteRules? SyncedRules {get;init;}
     public ServiceTimeAnchor? ServiceAnchor {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool UninstallReady {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public FocusSession? Focus {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public ImmutableArray<FocusLabel>? FocusLabels {get;init;}
 }
+public sealed record SyncedWebsiteRules(Guid DeviceId,long Revision,ImmutableArray<Guid> GroupIds);
 public sealed record ApplyResult(ApplyStatus Status, EngineSnapshot Snapshot, bool UninstallAuthorized=false);
 
 public static class PolicyJson {

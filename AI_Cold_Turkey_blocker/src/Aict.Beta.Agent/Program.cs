@@ -8,7 +8,7 @@ using Aict.Contracts;
 using Aict.Core;
 using Microsoft.Win32;
 
-try {if(args.SequenceEqual(new[]{"--build-info"})){Console.WriteLine(PolicyJson.Serialize(new{hostTrial=BuildMode.HostTrial,trialMinutes=BuildMode.TrialMinutes}));return 0;}return await Agent.Run(args);}catch(Exception e){Console.Error.WriteLine(e.Message);Agent.TryLog(e.Message);return 1;}
+try {if(args.SequenceEqual(new[]{"--build-info"})){Console.WriteLine(PolicyJson.Serialize(new{hostTrial=BuildMode.HostTrial,trialMinutes=BuildMode.TrialMinutes,revision=ComponentVersion.Revision}));return 0;}return await Agent.Run(args);}catch(Exception e){Console.Error.WriteLine(e.Message);Agent.TryLog(e.Message);return 1;}
 
 static class Agent {
     static string Root=>Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,".."));
@@ -32,9 +32,13 @@ static class Agent {
         string id=File.ReadAllText(Path.Combine(Root,"Extension","extension-id.txt")).Trim();if(!args.Contains("chrome-extension://"+id+"/"))throw new UnauthorizedAccessException("Only the installed extension may open native messaging");
         Browser=ParentBrowser();if(Browser.Length==0)throw new UnauthorizedAccessException("Unsupported native host parent process");
         using var input=Console.OpenStandardInput();using var output=Console.OpenStandardOutput();
-        while(true){string json;try{json=await PipeFrames.ReadAsync(input,256*1024);}catch(EndOfStreamException){return 0;}var sample=PolicyJson.Parse<BrowserSample>(json) with {Browser=Browser};Response response;
-            try{response=await Call(new(){Command=Command.BrowserPulse,Browser=sample});}catch{string file=Path.Combine(Root,"state","cleanup-result.json");if(!File.Exists(file))throw;var receipt=PolicyJson.Parse<System.Text.Json.JsonElement>(File.ReadAllText(file));if(!receipt.GetProperty("completed").GetBoolean())throw;response=new(true,"UNINSTALLED","卸载已经完成",BrowserPlan:new([],false));}
-            await PipeFrames.WriteAsync(output,PolicyJson.Serialize(response),1024*1024);}
+        bool first=true;Trace("BrowserBridgeStarted",new{browser=Browser});
+        try{await NativeBrowserBridge.Run(input,output,async incoming=>{
+            var sample=incoming with {Browser=Browser};
+            if(first){first=false;Trace("BrowserBridgeProtocol",new{browser=Browser,transportVersion=sample.TransportVersion});}
+            try{return await Call(new(){Command=Command.BrowserPulse,Browser=sample});}
+            catch{string file=Path.Combine(Root,"state","cleanup-result.json");if(!File.Exists(file))throw;var receipt=PolicyJson.Parse<System.Text.Json.JsonElement>(File.ReadAllText(file));if(!receipt.GetProperty("completed").GetBoolean())throw;return new(true,"UNINSTALLED","卸载已经完成",BrowserPlan:new([],false));}
+        });return 0;}finally{Trace("BrowserBridgeStopped",new{browser=Browser});}
     }
     [StructLayout(LayoutKind.Sequential)] struct LastInput {public uint Size,Tick;}
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -54,6 +58,8 @@ static class Agent {
         if(Cache.Count>256)Cache.Clear();Cache[path]=(f.Length,f.LastWriteTimeUtc,id);return id;
     }
     static async Task Session(){
+        using var syncStop=new CancellationTokenSource();
+        _=Task.Run(()=>DeviceSyncWorker.Run(runId,request=>Call(request),syncStop.Token));
         using var probe=new BackgroundIdentityProbe(ResolveIdentity,o=>{if(o.ElapsedMilliseconds>250||o.ErrorType is not null)Trace("IdentityProbeResult",new{application=Path.GetFileName(o.Key),durationMs=o.ElapsedMilliseconds,errorType=o.ErrorType,errorCode=o.ErrorCode});});
         using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));long seq=0,lastStart=Environment.TickCount64,roundTrip=0,viewerChecked=-10000;bool failed=false;
         Trace("CollectorSessionStarted",new{sessionId=Process.GetCurrentProcess().SessionId,cadenceMs=1000});

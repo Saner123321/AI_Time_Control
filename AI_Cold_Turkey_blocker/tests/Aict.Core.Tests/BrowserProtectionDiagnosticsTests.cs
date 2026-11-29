@@ -1,0 +1,9 @@
+using Aict.Beta;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace Aict.Core.Tests;
+[TestClass] public class BrowserProtectionDiagnosticsTests {
+    [TestMethod] public void LongOutageReportsOnceWithoutRepeatingAfterArbitraryDuration(){var t=new BrowserProtectionDiagnostics();Assert.IsNull(t.Observe("Edge",true,false,0,"missing"));Assert.IsNull(t.Observe("Edge",true,false,4999,"missing"));var report=t.Observe("Edge",true,false,5000,"missing");Assert.AreEqual("unavailable",report!.Kind);Assert.AreEqual(5000L,report.DurationMs);Assert.IsNull(t.Observe("Edge",true,false,86400000,"still_missing"));}
+    [TestMethod] public void ReadinessRecoveryAndAnotherLossAreSeparateEpisodes(){var t=new BrowserProtectionDiagnostics();t.Observe("Edge",true,false,0,"old");t.Observe("Edge",true,false,5000,"old");var restored=t.Observe("Edge",true,true,6000,"confirmed");Assert.AreEqual("recovered",restored!.Kind);Assert.AreEqual(6000L,restored.DurationMs);Assert.IsNull(t.Observe("Edge",true,false,7000,"new"));Assert.AreEqual("new",t.Observe("Edge",true,false,12000,"new")!.Reason);}
+    [TestMethod] public void EdgeAndChromeGapsDoNotShareTimers(){var t=new BrowserProtectionDiagnostics();t.Observe("Edge",true,false,0,"edge");t.Observe("Chrome",true,false,4000,"chrome");Assert.IsNotNull(t.Observe("Edge",true,false,5000,"edge"));Assert.IsNull(t.Observe("Chrome",true,false,5000,"chrome"));Assert.AreEqual(5000L,t.Observe("Chrome",true,false,9000,"chrome")!.DurationMs);}
+    [TestMethod] public void BriefLossAndDisabledWebsiteProtectionDoNotLeaveStaleEpisodes(){var t=new BrowserProtectionDiagnostics();t.Observe("Edge",true,false,0,"missing");Assert.IsNull(t.Observe("Edge",true,true,1000,"confirmed"));Assert.IsNull(t.Observe("Edge",true,false,2000,"missing"));Assert.IsNull(t.Observe("Edge",false,false,9000,"off"));Assert.IsNull(t.Observe("Edge",true,false,10000,"new"));Assert.IsNotNull(t.Observe("Edge",true,false,15000,"new"));}
+}

@@ -15,13 +15,43 @@ internal static class ViewerSelfTest {
     [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr first,IntPtr second);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr w,IntPtr after,int x,int y,int width,int height,uint flags);
     static void Check(bool value,string name){if(!value)throw new InvalidOperationException(name);}
-    internal static string FixtureJson(){Application.EnableVisualStyles();using var fixture=new Fixture();fixture.Show();Application.DoEvents();return PolicyJson.Serialize(ManualBrowserProbe.ReadWindow(fixture.Handle,true,true));}
+    internal static string FixtureJson(){Application.EnableVisualStyles();using var fixture=RefreshSelfTest.CreateFixture();fixture.Show();Application.DoEvents();return PolicyJson.Serialize(ManualBrowserProbe.ReadWindow(fixture.Handle,true,true));}
     internal static void Run(string folder){
         Directory.CreateDirectory(folder);Application.EnableVisualStyles();var cases=new List<string>();Check(AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),new IntPtr(-4)),"DPI coordinate mode");cases.Add("per_monitor_v2_coordinates");
         var group=new RuleGroup{Id=Guid.NewGuid(),Name="夹具规则",WebsiteMode=TargetMode.BlockSelected,WebsiteDomains=["example.invalid"],WebsiteExceptions=["example.invalid/lesson"],AlwaysBlock=true};var policy=new PolicyConfiguration{Groups=[group]};
         var active=new WebPlan([new(group.Id,group.WebsiteMode,group.WebsiteDomains,group.WebsiteExceptions,[BlockReason.Always],group.Name,["按规则持续封锁"])],true);
         var p=ManualViewingRules.Decide(active,policy,["https://example.invalid/watch","https://example.invalid/lesson"]);Check(p.Pages[0].Denied&&!p.Pages[1].Denied,"rules and exceptions");cases.Add("shared_rules_and_exceptions");
+        RefreshSelfTest.Run(cases,p);
+        var maximizedWindow=new Rectangle(0,0,1920,1140);
+        var pageAtWindowEdge=new System.Windows.Rect(1022,173,899,969);
+        Check(UiaBrowserProbe.ScreenBounds(pageAtWindowEdge,maximizedWindow)==new Rectangle(1022,173,898,967),"UIA document should clip a two-pixel edge overrun");
+        Check(UiaBrowserProbe.ScreenBounds(new System.Windows.Rect(1022,173,1000,969),maximizedWindow).IsEmpty,"UIA document with meaningful overflow did not belong to the window");
+        cases.Add("uia_document_edge_clipping_is_bounded");
+        var restored=new Rectangle(680,68,31,31);
+        var fullViewPage=new Rectangle(401,173,1519,967);
+        var tabs=new List<UiaBrowserProbe.Tab>{new(new(418,63,256,41),false),new(new(718,63,238,41),false),new(new(956,63,238,41),true)};
+        var fullView=new BrowserProbeResult{ApplicationShells=1,OwnerWidth=1920,OwnerHeight=1140};
+        fullView.Pages.Add(new(){Url="https://example.invalid/watch",X=401,Y=173,Width=1519,Height=967});
+        UiaBrowserProbe.ApplyTabs(tabs,fullView,restored);
+        ManualBrowserProbe.FinishObservation(fullView,[fullViewPage,new(0,173,300,650)]);
+        Check(fullView.Pages.Count==1&&fullView.SelectedTabIndex==1&&fullView.Surfaces.Count==1,"expanded browser lost its committed page or included the sidebar");
+        cases.Add("uia_full_browser_with_no_chat_toolbar_uses_selected_tab_and_split_restore");
+        var ordinaryChat=new BrowserProbeResult{ApplicationShells=1,OwnerWidth=1920,OwnerHeight=1140};
+        UiaBrowserProbe.ApplyTabs(tabs,ordinaryChat,Rectangle.Empty);
+        Check(!ManualBrowserProbe.InBrowserViewport(ordinaryChat,fullViewPage),"tabs without browser layout evidence cannot bind an external document");
+        cases.Add("uia_unanchored_tabs_do_not_open_browser_view");
+        tabs[0]=tabs[0] with {Selected=true};
+        tabs[2]=tabs[2] with {Selected=false};
+        UiaBrowserProbe.ApplyTabs(tabs,ordinaryChat,restored);
+        Check(!ManualBrowserProbe.InBrowserViewport(ordinaryChat,fullViewPage),"chat tab selection must not bind a retained web document");
+        cases.Add("uia_full_view_chat_tab_does_not_confirm_a_web_document");
         IntPtr foreground=ManualBrowserProbe.GetForegroundWindow();using(var mask=new ViewMask()){
+            using(var choice=new ViewMask(true)){
+                choice.Message("继续观看","");
+                choice.Place(new Rectangle(-30000,-30000,120,32));
+                Check(choice.CaptureExcluded&&!choice.InputPassThrough&&foreground==ManualBrowserProbe.GetForegroundWindow(),
+                    "confirmation button must accept the click without activating or exposing the overlay to capture");
+            }
             var box=new Rectangle(-30000,-30000,600,300);mask.Message("当前网页已受限制",p.Pages[0].Explanation);mask.Place(box);Application.DoEvents();
             for(int i=0;i<100;i++)mask.Place(box);Check(mask.CaptureExcluded&&mask.InputPassThrough&&mask.ConfigurationWrites==1&&mask.ShowTransitions==1,"stable native mask");cases.Add("stable_native_mask_capture_and_passthrough");
             Check(mask.PresentedAt(box),"native mask not visible/topmost/positioned");cases.Add("native_visible_topmost_geometry_readback");
@@ -29,7 +59,7 @@ internal static class ViewerSelfTest {
             Check(SetWindowPos(mask.Handle,new IntPtr(-2),0,0,0,0,0x13)&&!mask.PresentedAt(box),"fixture demotion failed");mask.Place(box);Check(mask.PresentedAt(box)&&mask.PresentationRepairs==repairs+1&&mask.ConfigurationWrites==1,"native demotion not repaired");cases.Add("external_native_demotion_repaired_without_affinity_reset");
             mask.Hide();Check(foreground==ManualBrowserProbe.GetForegroundWindow(),"focus changed");cases.Add("does_not_activate_user_window");
         }
-        using(var fixture=new Fixture()){
+        using(var fixture=RefreshSelfTest.CreateFixture()){
             fixture.Show();Application.DoEvents();var sample=ManualBrowserProbe.ReadWindow(fixture.Handle,true,true);Check(sample.State=="committed_document_urls_observed"&&sample.Pages.Count==1,"nested document probe");cases.Add("actual_nested_document_probe");
             var lease=new ManualViewConfirmation();lease.Observe(sample,0);string reason;var owner=new Rectangle(sample.OwnerX,sample.OwnerY,sample.OwnerWidth,sample.OwnerHeight);Check(lease.Select(2000,sample.Window,owner,out reason)!=null&&lease.Select(2501,sample.Window,owner,out reason)==null,"lease bounds");cases.Add("bounded_foreground_confirmation");fixture.Hide();
         }
@@ -54,6 +84,4 @@ internal static class ViewerSelfTest {
         }
         File.WriteAllText(Path.Combine(folder,"result.json"),PolicyJson.Serialize(new{passed=true,cases=cases.Count,checks=cases,elevatedCaller=admin,ordinaryCallerTerminationDenialTested=!admin,systemWrites=false,realClientOrServiceChanges=false}));
     }
-    sealed class Fixture:Form {protected override bool ShowWithoutActivation=>true;internal Fixture(){StartPosition=FormStartPosition.Manual;Bounds=new Rectangle(-30000,-30000,700,500);ShowInTaskbar=false;var shell=new Document("app://fixture"){Bounds=new Rectangle(10,30,650,400)};shell.Controls.Add(new Document("https://example.invalid/watch"){Bounds=new Rectangle(10,10,620,350)});Controls.Add(shell);}}
-    sealed class Document:Panel {readonly string url;internal Document(string url){this.url=url;}protected override AccessibleObject CreateAccessibilityInstance()=>new Accessible(this);sealed class Accessible:ControlAccessibleObject {internal Accessible(Document owner):base(owner){}public override AccessibleRole Role=>AccessibleRole.Document;public override AccessibleStates State=>AccessibleStates.None;public override string Value{get=>((Document)Owner).url;set{}}}}
 }

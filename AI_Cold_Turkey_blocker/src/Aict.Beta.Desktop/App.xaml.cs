@@ -8,9 +8,20 @@ using Microsoft.Win32;
 namespace Aict.Beta.Desktop;
 public partial class App:Application {
     TrayController? tray;DesktopInstance? instance;BetaConnection? primaryConnection;
+    internal AppearanceController? Appearance { get; private set; }
     protected override async void OnStartup(StartupEventArgs e){base.OnStartup(e);bool test=e.Args.Any(a=>a.Contains("self-test",StringComparison.Ordinal));bool startup=e.Args.SequenceEqual(new[]{"--startup"});try{
         if(e.Args.SequenceEqual(new[]{"--build-info"})){Console.WriteLine(Aict.Core.PolicyJson.Serialize(new{hostTrial=Aict.Core.BuildMode.HostTrial,trialMinutes=Aict.Core.BuildMode.TrialMinutes}));Shutdown(0);return;}
-        if(e.Args.SequenceEqual(new[]{"--self-test"})){MainWindow=new MainWindow(new BetaConnection()){ShowActivated=false};MainWindow.Show();return;}
+        AppContext.SetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop", true);
+        string appearancePath = test ? Path.Combine(Platform.Package, "ui-self-test", "appearance.json") : AppearanceStore.UserPath;
+        Appearance = new(this, new AppearanceStore(appearancePath));
+        if (e.Args.SequenceEqual(new[] { "--appearance-restart-self-test" }))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            await AppearanceSelfTest.CheckRestart(Appearance);
+            Shutdown(0);
+            return;
+        }
+        if(e.Args.SequenceEqual(new[]{"--self-test"})){ShutdownMode=ShutdownMode.OnExplicitShutdown;MainWindow=new MainWindow(new BetaConnection()){ShowActivated=false};MainWindow.Show();return;}
         if(e.Args.SequenceEqual(new[]{"--startup-self-test"})){ShutdownMode=ShutdownMode.OnExplicitShutdown;StartupSelfTest.Run();Shutdown(0);return;}
         if(e.Args.SequenceEqual(new[]{"--tray-self-test"})){ShutdownMode=ShutdownMode.OnExplicitShutdown;await TraySelfTest.Run();Shutdown(0);return;}
         if(e.Args.Length==2&&e.Args[0]=="--activation-self-test-client"&&Guid.TryParseExact(e.Args[1],"N",out _)){
@@ -43,7 +54,7 @@ public partial class App:Application {
     static void LogStartupFailure(Exception error){try{string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AICT");Directory.CreateDirectory(folder);string file=Path.Combine(folder,"desktop-startup.log");if(File.Exists(file)&&new FileInfo(file).Length>262144)File.Move(file,file+".previous",true);File.AppendAllText(file,DateTimeOffset.UtcNow.ToString("o")+" "+error.GetType().Name+": "+error.Message+Environment.NewLine);}catch{}}
     void ShowDiagnostics(){if(primaryConnection is null||MainWindow is null)return;var existing=Windows.OfType<DiagnosticsWindow>().FirstOrDefault();if(existing is not null){existing.Activate();return;}new DiagnosticsWindow(primaryConnection){Owner=MainWindow}.ShowDialog();}
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e){base.OnSessionEnding(e);if(!e.Cancel){tray?.PrepareExit();Shutdown();}}
-    protected override void OnExit(ExitEventArgs e){tray?.PrepareExit();instance?.Dispose();base.OnExit(e);}
+    protected override void OnExit(ExitEventArgs e){tray?.PrepareExit();instance?.Dispose();Appearance?.Dispose();base.OnExit(e);}
 }
 
 internal static class Platform {

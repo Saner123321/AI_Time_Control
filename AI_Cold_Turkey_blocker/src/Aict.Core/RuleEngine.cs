@@ -21,7 +21,16 @@ public static class RuleEngine {
     static bool InDomains(ImmutableArray<string> domains,string domain) => domains.Any(value=>{
         string root=PolicyValidation.Domain(value);return domain==root || domain.EndsWith('.'+root,StringComparison.Ordinal);
     });
-    public static bool Matches(RuleGroup group,ActivityContext context,IReadOnlySet<string>? essentialApplications=null) {
+    public static bool Matches(RuleGroup group,ActivityContext context,IReadOnlySet<string>? essentialApplications=null) =>
+        Matches(group,context,essentialApplications,null);
+
+    static bool Matches(RuleGroup group,ActivityContext context,IReadOnlySet<string>? essentialApplications,IReadOnlySet<string>? studyVideos) {
+        bool Exempt(string address) {
+            if(studyVideos is not null && BilibiliPlayback.HasSiteScope(group)
+                && BilibiliPlayback.StudyVideoKey(address) is {} key && studyVideos.Contains(key))return true;
+            bool narrow=context.NarrowBilibiliBrowseExceptions && BilibiliPlayback.HasSiteScope(group) && BilibiliPlayback.IsPlayback(address);
+            return group.WebsiteExceptions.Any(pattern=>(!narrow || !BilibiliPlayback.IsBrowseWildcard(pattern)) && WebsitePattern.Matches(pattern,address));
+        }
         bool app=false,site=false;
         if(context.ApplicationId is {} id && group.ApplicationMode!=TargetMode.None && !(essentialApplications?.Any(e=>string.Equals(e,id,StringComparison.OrdinalIgnoreCase)) ?? false)) {
             app=group.ApplicationMode==TargetMode.BlockSelected?InIds(group.ApplicationIds,id):!InIds(group.ApplicationIds,id);
@@ -31,9 +40,9 @@ public static class RuleEngine {
             string domain=PolicyValidation.Domain(raw);
             string address=context.WebsiteUrl ?? domain;
             site=group.WebsiteMode==TargetMode.BlockSelected?WebsitePattern.In(group.WebsiteDomains,address):!WebsitePattern.In(group.WebsiteDomains,address);
-            if(WebsitePattern.In(group.WebsiteExceptions,address)) site=false;
+            if(Exempt(address)) site=false;
         }
-        if(!context.WebsiteUrls.IsDefaultOrEmpty&&group.WebsiteMode!=TargetMode.None)site|=context.WebsiteUrls.Any(address=>!WebsitePattern.In(group.WebsiteExceptions,address)&&(group.WebsiteMode==TargetMode.BlockSelected?WebsitePattern.In(group.WebsiteDomains,address):!WebsitePattern.In(group.WebsiteDomains,address)));
+        if(!context.WebsiteUrls.IsDefaultOrEmpty&&group.WebsiteMode!=TargetMode.None)site|=context.WebsiteUrls.Any(address=>!Exempt(address)&&(group.WebsiteMode==TargetMode.BlockSelected?WebsitePattern.In(group.WebsiteDomains,address):!WebsitePattern.In(group.WebsiteDomains,address)));
         return app || site;
     }
     static ImmutableArray<BlockReason> Reasons(PolicyConfiguration policy,RuleGroup group,UsageLedger usage,ClockReading clock,bool telemetryHealthy) {
@@ -45,7 +54,7 @@ public static class RuleEngine {
         if(group.Windows.Any(w=>WeeklyActive(w,local))) reasons.Add(BlockReason.WeeklySchedule);
         if(group.Cycle is {} cycle && CycleActive(cycle,clock.EffectiveUtc)) reasons.Add(BlockReason.Cycle);
         foreach(var quota in QuotaSchedules.Specs(group).Where(q=>QuotaPeriods.At(policy,q,clock.EffectiveUtc).Contains(clock.EffectiveUtc))) {
-            var period=QuotaPeriods.At(policy,quota,clock.EffectiveUtc);var account=usage.Get(group.Id,period.Day,quota.Id);
+            var period=QuotaPeriods.At(policy,quota,clock.EffectiveUtc);var account=usage.GetCombined(group.Id,period.Day,quota.Id);
             if(account.UnresolvedGap) reasons.Add(BlockReason.UsageGap);
             else if(account.ChargedTicks>=quota.Limit.Ticks) reasons.Add(BlockReason.QuotaExhausted);
         }
@@ -57,7 +66,7 @@ public static class RuleEngine {
         foreach(var g in policy.Groups.Where(g=>g.Enabled && Matches(g,context,essentialApplications))) {
             TimeSpan? remaining=null;
             foreach(var quota in QuotaSchedules.Specs(g).Where(q=>QuotaPeriods.At(policy,q,clock.EffectiveUtc).Contains(clock.EffectiveUtc))) {
-                var period=QuotaPeriods.At(policy,quota,clock.EffectiveUtc);var account=usage.Get(g.Id,period.Day,quota.Id);
+                var period=QuotaPeriods.At(policy,quota,clock.EffectiveUtc);var account=usage.GetCombined(g.Id,period.Day,quota.Id);
                 if(clock.Trusted && !account.UnresolvedGap) remaining=TimeSpan.FromTicks(Math.Max(0,quota.Limit.Ticks-account.ChargedTicks));
             }
             decisions.Add(new(g.Id,Reasons(policy,g,usage,clock,telemetryHealthy),remaining));
@@ -69,7 +78,7 @@ public static class RuleEngine {
         PolicyValidation.Validate(policy);
         return !clock.Trusted || policy.Groups.Any(g=>g.Enabled && g.LockWhileBlocking && !Reasons(policy,g,usage,clock,telemetryHealthy).IsEmpty);
     }
-    public static UsageLedger Account(PolicyConfiguration policy,UsageLedger ledger,UsageSlice slice,IReadOnlySet<string>? essentialApplications=null) {
+    public static UsageLedger Account(PolicyConfiguration policy,UsageLedger ledger,UsageSlice slice,IReadOnlySet<string>? essentialApplications=null,IReadOnlySet<string>? studyVideos=null) {
         PolicyValidation.Validate(policy);
         if(slice.Duration<TimeSpan.Zero || slice.Duration>TimeSpan.FromDays(31) || slice.IdleAtStart<TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(slice));
         var until=slice.StartUtc+slice.Duration;
@@ -79,14 +88,14 @@ public static class RuleEngine {
         if(!slice.ObservationKnown || slice.Duration>MaximumObservedSlice) {
             // Charge only the intersecting unobserved time, once per rule/slot.
             // Keep it separate from measured use; a gap is no longer an entire-period lock.
-            if(until>begin) foreach(var g in policy.Groups.Where(g=>HasScopedQuota(g)&&(!slice.GapScopeKnown||Matches(g,slice.Context,essentialApplications))))
+            if(until>begin) foreach(var g in policy.Groups.Where(g=>HasScopedQuota(g)&&(!slice.GapScopeKnown||Matches(g,slice.Context,essentialApplications,studyVideos))))
                 foreach(var quota in QuotaSchedules.Specs(g))foreach(var p in QuotaPeriods.Intersections(policy,quota,begin,until)){
                     var a=ledger.Get(g.Id,p.Day,quota.Id);ledger=ledger.Put(g.Id,p.Day,a with {HasGap=true,GapChargedTicks=checked(a.GapChargedTicks+(p.EndUtc-p.StartUtc).Ticks),GapChargeComplete=!a.UnresolvedGap},quota.Id);
                 }
             return ledger with {LastAccountedUntilUtc=until};
         }
         var activeUntil=slice.StartUtc+TimeSpan.FromTicks(Math.Min(slice.Duration.Ticks,Math.Max(0,(IdleThreshold-slice.IdleAtStart).Ticks)));
-        foreach(var g in policy.Groups.Where(g=>g.Enabled && QuotaSchedules.HasQuota(g) && Matches(g,slice.Context,essentialApplications)))
+        foreach(var g in policy.Groups.Where(g=>g.Enabled && QuotaSchedules.HasQuota(g) && Matches(g,slice.Context,essentialApplications,studyVideos)))
             foreach(var quota in QuotaSchedules.Specs(g))foreach(var p in QuotaPeriods.Intersections(policy,quota,begin,activeUntil)){
                 var account=ledger.Get(g.Id,p.Day,quota.Id);ledger=ledger.Put(g.Id,p.Day,account with{KnownTicks=checked(account.KnownTicks+(p.EndUtc-p.StartUtc).Ticks)},quota.Id);
             }

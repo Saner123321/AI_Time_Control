@@ -1,0 +1,55 @@
+using System.Collections.Immutable;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace Aict.Core;
+
+public enum FocusMode { Observe, Intervene }
+public enum FocusFeedback { Useful, Distracting }
+
+// EndsUtc and Mode also accept snapshots written by the v25 pilot.
+public sealed record FocusSession(Guid Id, string Task, string? ReturnUrl, FocusMode Mode,
+    [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? EndsUtc,
+    int LockMinutes, DateTimeOffset? LockedUntilUtc = null,
+    [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<string> StudyPages = default);
+
+public sealed record FocusLabel(string TaskKey, string VideoKey, string Page, FocusFeedback Feedback);
+
+public static partial class BilibiliPlayback {
+    static readonly string[] Hosts = ["www.bilibili.com", "bilibili.com", "m.bilibili.com"];
+    static readonly string[] Paths = ["/video/", "/bangumi/play/", "/list/", "/medialist/play/", "/festival/"];
+    public static ImmutableArray<string> Patterns { get; } = [.. Hosts.SelectMany(host => Paths.Select(path => "*://" + host + path + "*")), "player.bilibili.com"];
+    static readonly HashSet<string> BrowseWildcards = new(StringComparer.OrdinalIgnoreCase) {
+        "*search*", "*favlist*", "*space*", "*history*", "*message*"
+    };
+
+    public static bool IsPlayback(string address) => Uri.TryCreate(address, UriKind.Absolute, out var uri)
+        && (uri.Scheme is "http" or "https") && uri.IsDefaultPort && uri.UserInfo.Length == 0
+        && (uri.IdnHost == "player.bilibili.com" || Hosts.Contains(uri.IdnHost)
+            && Paths.Any(path => uri.AbsolutePath.StartsWith(path, StringComparison.OrdinalIgnoreCase)));
+
+    public static bool HasSiteScope(RuleGroup group) => group.Enabled && group.WebsiteMode == TargetMode.BlockSelected
+        && group.WebsiteDomains.Any(pattern => pattern.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase)
+                                             || pattern.Equals("*bilibili*", StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsBrowseWildcard(string pattern) => BrowseWildcards.Contains(pattern);
+
+    public static string? StudyVideoKey(string? address) =>
+        TryIdentify(address, out string key, out string page) && key.StartsWith("BV", StringComparison.Ordinal)
+        && page.Contains("/video/", StringComparison.Ordinal) ? key : null;
+
+    public static bool TryIdentify(string? address, out string key, out string page) {
+        key = page = "";
+        if (address is null || !IsPlayback(address) || !Uri.TryCreate(address, UriKind.Absolute, out var uri)) return false;
+        var match = CandidatePath().Match(uri.AbsolutePath);
+        if (!match.Success) return false;
+        // Preserve BVID case. Tracking/query parameters do not create a new video.
+        key = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+        page = uri.IdnHost + uri.AbsolutePath.TrimEnd('/');
+        return true;
+    }
+
+    [GeneratedRegex(@"^/(?:video/((?:BV[A-Za-z0-9]{10}|av[0-9]{1,18}))|bangumi/play/((?:ep|ss)[0-9]{1,18}))/?$", RegexOptions.CultureInvariant)]
+    private static partial Regex CandidatePath();
+
+}
