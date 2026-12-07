@@ -47,8 +47,10 @@ function provenAllowed(group,p){
 }
 export function navigationRules(plan,gateUrl,{universal=false}={}){
   if(!gateUrl.startsWith('chrome-extension://'))throw Error('确认页必须来自本组件');
+  const studyGate=plan.reviewBilibili?[{id:900,priority:1100,action:{type:'redirect',redirect:{regexSubstitution:gateUrl+'#\\1'}},
+    condition:{regexFilter:'(^https?://(?:www\\.|m\\.)?bilibili\\.com/video/BV[A-Za-z0-9]{10}/?(?:\\?[^#]*)?$)',resourceTypes:['main_frame']}}]:[];
   const groups=plan.groups.filter(g=>g.mode==='AllowSelected'||g.mode==='BlockSelected'&&g.domains.length);
-  if(!groups.length)return [];
+  if(!groups.length)return studyGate;
   let patterns=[...new Set(groups.flatMap(g=>g.domains))];
   let regexes=patterns.filter(p=>p!=='file://*.*').map(candidateRegex);
   if(universal||regexes.some(r=>!r)||groups.some(g=>g.mode==='AllowSelected')||regexes.length>256||regexes.some(r=>r.length>512))regexes=['^https?://.*$'];
@@ -58,5 +60,5 @@ export function navigationRules(plan,gateUrl,{universal=false}={}){
   for(const p of candidates){if(direct.length>=256)break;if(!groups.every(g=>provenAllowed(g,p)))continue;const regex=directRegex(p);if(!regex||regex.length>512)continue;direct.push({id:FAST_ALLOW_ID+direct.length,priority:1000,action:{type:'allow'},condition:{regexFilter:regex,resourceTypes:frames}});}
   // Preserve the existing domain subresource policy; page/path rules remain navigation-scoped.
   const resources=needsGate(plan)?[]:buildRules(plan).map((r,i)=>({...r,id:1000+i,condition:{...r.condition,resourceTypes:r.condition.resourceTypes.filter(t=>!frames.includes(t))}}));
-  return [...redirects,...resources,...direct];
+  return [...redirects,...resources,...direct,...studyGate];
 }

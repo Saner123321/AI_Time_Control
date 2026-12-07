@@ -1,0 +1,26 @@
+:root { color-scheme: light dark; font: 16px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; }
+body { margin: 0; background: light-dark(#eef3ed, #151c19); color: light-dark(#182921, #e3ece5); }
+main { max-width: 820px; margin: auto; padding: 36px 20px; }
+header, form { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; }
+header { justify-content: space-between; align-items: center; margin-bottom: 16px; }
+h1, h2, p { margin: 0 0 12px; }
+h1 { font-size: 2rem; margin: 0; }
+h2 { font-size: 1.2rem; }
+section { background: light-dark(#fff, #222d27); padding: 20px; border: 1px solid light-dark(#cfdfd2, #37493e); border-radius: 14px; margin-bottom: 14px; }
+.balance { display: flex; gap: 22px 46px; flex-wrap: wrap; }
+.balance span, label { display: block; font-size: .9rem; }
+strong { display: block; font-size: 1.45rem; }
+output { font-size: 2rem; }
+small, .note { font-size: .9rem; }
+.note { margin: 12px 0 0; }
+input, textarea, button { font: inherit; border: 1px solid light-dark(#97afa0, #67917a); padding: 7px 10px; border-radius: 7px; }
+input, textarea { display: block; box-sizing: border-box; max-width: 100%; }
+input[type=number] { width: 120px; }
+textarea { width: min(600px, 100%); }
+button { cursor: pointer; color: #fff; background: #226347; }
+button:disabled { opacity: .55; cursor: default; }
+details { margin-top: 10px; }
+#macro { display: grid; justify-items: start; }
+#macro label { width: 100%; }
+#message:empty, ul:empty, ol:empty { display: none; }
+li { margin-bottom: 4px; }

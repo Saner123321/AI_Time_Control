@@ -1,8 +1,10 @@
 # AI Cold Turkey Blocker
 
-**其他电脑首次安装：** 使用 [AICT-self-use-full-v17.zip](https://github.com/Saner123321/AI_Time_Control/releases/download/v0.14.0-preview.1/AICT-self-use-full-v17.zip) 完整包，完整解压后双击根目录“专注计划.exe”，日常从开始菜单打开。安装目录、账户和安装ID在目标电脑动态确定，不依赖开发者个人路径。见 [完整安装说明](docs/INSTALLATION.md)。下方历次“更新/修复.exe”是面向指定已有安装的历史交付，不能作为通用首次安装包。
+**Windows 11 x64 / ARM64 安装**。从 [GitHub Releases](https://github.com/Saner123321/AI_Time_Control/releases) 下载对应架构的完整压缩包，解压后双击「专注计划.exe」。安装后可在「软件设置」进入跨设备同步和检查更新。见 [完整安装说明](docs/INSTALLATION.md)。
 
-**最新更新 v17：实际遮挡与置顶修复。** 已有v16安装使用 `dist/AICT-mask-v17/修复网页遮挡.exe`。修复窗口实际失去置顶、被ChatGPT盖住却仍上报已遮挡的问题。显示后检查原生可见、置顶及位置，只在异常时恢复；未识别不显示执行已确认。保留规则、额度、例外、自启动、AI操作和v16后台进程复用。见 [遮挡执行 v17](docs/MASK_V17.md)。195项核心与19项观看夹具通过，主机效果由用户更新后确认。
+**v0.27.0** 支持两台电脑同步网站规则和共享观看额度。每台设备离线时各自计时，联网后合并用量。下文记录历次本机版本。
+
+**最新本地修复 v23：减少正常网页先报网络被阻止、等待后才恢复的问题。** 加快规则确认与后台联网恢复，改进短暂失联宽限和状态写入稳定性。保留网站封锁、例外、额度与观看保护；本机已有 v22 安装使用 `AICT-mask-v23-r2` 更新。组件更新为 0.6.0。见 [网页连接改善 v23](docs/MASK_V23.md)。
 
 **最新更新 v16：修复鼠标反复转圈。** 已有v15安装使用 `dist/AICT-background-v16/更新后台检测.exe`。观看观察改为复用隐藏控制台子进程，避免每轮启动图形程序的忙碌反馈；保留超时隔离和崩溃恢复，诊断加入检测进程恢复日志。原规则、额度、观看保护、自启动选择与浏览器0.5.0保留。见 [后台检测 v16](docs/BACKGROUND_V16.md)。无需重启，实际鼠标表现由用户更新后观察。
 
@@ -81,7 +83,7 @@ Windows 11 强制封锁软件。已有集成自用测试版与既有家庭版隔
 ## 打开桌面开发预览
 
 已构建 `dist/AICT-desktop-preview-v1`（自带运行时），也提供同名ZIP与SHA256。
-在 `D:\Projects\AI_Time_Control` 运行，或直接双击包内“打开开发预览.cmd”：
+在解压后的测试包目录运行，或双击包内“打开开发预览.cmd”：
 
 ```powershell
 .\AI_Cold_Turkey_blocker\dist\AICT-desktop-preview-v1\App\Aict.Desktop.exe

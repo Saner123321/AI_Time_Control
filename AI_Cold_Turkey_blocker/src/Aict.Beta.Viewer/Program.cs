@@ -26,7 +26,7 @@ internal static class ViewerProgram {
     [STAThread] static int Main(string[] args){
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         try{
-            if(args.SequenceEqual(new[]{"--build-info"})){Console.Write(PolicyJson.Serialize(new{hostTrial=BuildMode.HostTrial,revision="mask-v17"}));return 0;}
+            if(args.SequenceEqual(new[]{"--build-info"})){Console.Write(PolicyJson.Serialize(new{hostTrial=BuildMode.HostTrial,revision=ComponentVersion.Revision}));return 0;}
             if(args.Length==2&&args[0]=="--self-test"){ViewerSelfTest.Run(args[1]);return 0;}
             if(args.SequenceEqual(new[]{"--security-fixture-wait"})){Thread.Sleep(15000);return 0;}
             if(args.SequenceEqual(new[]{"--fixture-probe"})){Console.Write(ViewerSelfTest.FixtureJson());return 0;}
@@ -35,12 +35,12 @@ internal static class ViewerProgram {
             if(args.SequenceEqual(new[]{"--probe-worker"}))return BrowserProbeWorker.Serve();
             if(args.SequenceEqual(new[]{"--probe"})){
                 var watchdog=new Thread(()=>{Thread.Sleep(1900);Environment.Exit(3);}){IsBackground=true};watchdog.Start();
-                Console.Write(PolicyJson.Serialize(ManualBrowserProbe.ReadForeground()));return 0;
+                Console.Write(PolicyJson.Serialize(UiaBrowserProbe.ReadForeground()));return 0;
             }
             if(!args.SequenceEqual(new[]{"--session-viewer"}))return 2;
             using var instance=new Mutex(false,"Local\\AICT-Viewer-"+RunId);bool held;try{held=instance.WaitOne(0);}catch(AbandonedMutexException){held=true;}if(!held)return 0;
             try{Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);using var context=new ViewerContext();Application.Run(context);}finally{instance.ReleaseMutex();}return 0;
-        }catch{return 1;}
+        }catch(Exception error){if(args.Length==2&&args[0]=="--self-test"){Console.Error.WriteLine(error);try{File.WriteAllText(Path.Combine(args[1],"failure.txt"),error.ToString());}catch{}}return 1;}
     }
     internal static async Task<Response> Call(ManualViewingSample sample,CancellationToken cancel){
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancel);timeout.CancelAfter(3000);
@@ -53,17 +53,25 @@ internal static class ViewerProgram {
 internal sealed class ViewerContext:ApplicationContext {
     readonly object gate=new();readonly CancellationTokenSource stop=new();
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=100};
-    readonly List<ViewMask> masks=new();readonly ManualViewConfirmation confirmation=new();
+    readonly List<ViewMask> masks=new();readonly ManualViewContinuity continuity=new();
+    readonly ViewMask continueButton=new(true);
     BrowserProbeResult raw=new(){State="waiting"};long captured=-100000,sequence,seen=-1,replyAt=-100000,uiAt=Environment.TickCount64;
-    ManualViewingPlan plan;string applied="";ImmutableArray<string> rendered=[];bool completed,uiFault;
-    internal ViewerContext(){timer.Tick+=(s,e)=>Tick();timer.Start();_ = Task.Run(Observe);}
+    ManualViewingPlan plan;string applied="";ImmutableArray<string> rendered=[];bool completed,uiFault,holding;
+    FocusContinuation continueOffer,continueRequest;
+    string lastTrace="";
+    internal ViewerContext(){
+        continueButton.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)lock(gate){continueRequest=continueOffer;}};
+        timer.Tick+=(s,e)=>Tick();timer.Start();_ = Task.Run(Observe);
+    }
     async Task Observe(){
         using var worker=new BrowserProbeWorker();
         while(!stop.IsCancellationRequested){
             try{
                 var next=await worker.Read(stop.Token);long now=Environment.TickCount64;ManualViewingSample sample;
-                lock(gate){raw=next;captured=now;sequence++;var observation=next.State=="other_application_foreground"||next.State=="client_not_visible"?ManualObservation.OutsideClient:next.State=="committed_document_urls_observed"&&!next.Truncated?ManualObservation.Confirmed:ManualObservation.Unavailable;
-                    sample=new(observation,observation==ManualObservation.Confirmed?next.Pages.Select(p=>p.Url).ToImmutableArray():[],Math.Max(0,next.DurationMs),Math.Max(0,now-uiAt),applied,rendered,uiFault?"mask_configuration_failed":SafeDiagnostic(next.State));}
+                lock(gate){raw=next;captured=now;sequence++;var observation=next.State=="other_application_foreground"||next.State=="client_not_visible"||next.State=="browser_pane_collapsed"?ManualObservation.OutsideClient:(next.State=="committed_document_urls_observed"&&!next.Truncated)||next.State=="partial_document_urls_observed"?ManualObservation.Confirmed:ManualObservation.Unavailable;
+                    sample=new(observation,observation==ManualObservation.Confirmed?next.Pages.Select(p=>p.Url).ToImmutableArray():[],Math.Max(0,next.DurationMs),Math.Max(0,now-uiAt),applied,rendered,uiFault?"mask_configuration_failed":holding?"refresh_protection_held":SafeDiagnostic(next.State),next.Truncated||next.State=="partial_document_urls_observed"){ContinueFocus=continueRequest,Client=next.Client};
+                    continueRequest=null;}
+                Trace(next,sample);
                 var response=await ViewerProgram.Call(sample,stop.Token);
                 if(!response.Ok||response.ManualViewingPlan==null)throw new IOException("Viewer plan unavailable");
                 lock(gate){plan=response.ManualViewingPlan;replyAt=Environment.TickCount64;if(plan.Uninstall)completed=true;}
@@ -74,6 +82,11 @@ internal sealed class ViewerContext:ApplicationContext {
             try{await Task.Delay(500,stop.Token);}catch(OperationCanceledException){return;}
         }
     }
+    void Trace(BrowserProbeResult probe,ManualViewingSample sample){
+        string signature=probe.Provider+"/"+probe.State+"/"+sample.Diagnostic+"/"+sample.RenderedKeys.Length+"/"+probe.Surfaces.Count+"/"+probe.Pages.Count+"/"+probe.SelectedTabIndex;
+        if(signature==lastTrace)return;lastTrace=signature;
+        try{string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AICT");Directory.CreateDirectory(folder);string file=Path.Combine(folder,"viewer-state-"+ViewerProgram.RunId+".log");if(File.Exists(file)&&new FileInfo(file).Length>262144)File.Move(file,file+".previous",true);File.AppendAllText(file,PolicyJson.Serialize(new{atUtc=DateTimeOffset.UtcNow,probe=probe.State,provider=probe.Provider,diagnostic=sample.Diagnostic,durationMs=probe.DurationMs,probe.LayoutDurationMs,probe.LayoutTimedOut,chatToolbarFound=probe.ChatToolbar!=null,newTabButtonFound=probe.BrowserLauncher!=null,probe.BrowserHideControlPresent,probe.BrowserTabCount,probe.SelectedTabIndex,probe.ExplicitCollapsedControl,probe.DiscardedDocuments,browserShellOpen=ManualBrowserProbe.BrowserShellOpen(probe),probe.ShellComplete,probe.BrowserTabsPresent,surfaces=probe.Surfaces.Count,documents=probe.DocumentsExamined,confirmedPages=probe.Pages.Count,probe.Truncated,renderedMasks=sample.RenderedKeys.Length})+Environment.NewLine);}catch{}
+    }
     static string SafeDiagnostic(string value)=>value.Length<=100&&value.All(c=>char.IsAsciiLetterOrDigit(c)||c=='_')?value:"probe_unavailable";
     internal static async Task<BrowserProbeResult> Probe(CancellationToken cancel,string mode="--probe"){
         using var p=new Process{StartInfo=new ProcessStartInfo(Environment.ProcessPath,mode){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
@@ -82,24 +95,36 @@ internal sealed class ViewerContext:ApplicationContext {
     }
     void Tick(){
         long now=Environment.TickCount64;BrowserProbeResult snapshot;ManualViewingPlan current;long stamp,received;bool done;
-        lock(gate){uiAt=now;snapshot=raw;current=plan;stamp=captured;received=replyAt;done=completed;if(seen!=sequence){seen=sequence;confirmation.Observe(snapshot,stamp-snapshot.DurationMs);}}
+        lock(gate){uiAt=now;snapshot=raw;current=plan;stamp=captured;received=replyAt;done=completed;if(seen!=sequence){seen=sequence;continuity.Observe(snapshot,stamp-snapshot.DurationMs);}}
         if(done){ExitThread();return;}
-        var foreground=ManualBrowserProbe.GetAncestor(ManualBrowserProbe.GetForegroundWindow(),2);ManualBrowserProbe.Rect owner;var bounds=ManualBrowserProbe.GetWindowRect(foreground,out owner)?owner.Box:Rectangle.Empty;string reason;
-        var selected=confirmation.Select(now,foreground.ToInt64(),bounds,out reason);var shown=ImmutableArray.CreateBuilder<string>();bool success=true;
+        var foreground=ManualBrowserProbe.GetAncestor(ManualBrowserProbe.GetForegroundWindow(),2);ManualBrowserProbe.Rect owner;var bounds=ManualBrowserProbe.GetWindowRect(foreground,out owner)?owner.Box:Rectangle.Empty;ManualBrowserProbe.GetWindowThreadProcessId(foreground,out uint pid);
+        var shown=ImmutableArray.CreateBuilder<string>();bool success=true,held=false;
+        FocusContinuation offer=null;
         try{
-            var wanted=new List<(VisibleBrowserPage Page,string Text)>();
-            if(selected!=null&&current!=null){
-                bool serviceFresh=now-received<=4000;
-                foreach(var page in selected.Pages){string key=ManualViewingRules.Key(page.Url);var decision=current.Pages.FirstOrDefault(d=>d.Key==key);bool deny=serviceFresh?decision?.Denied??false:current.FailureScope.Groups.Any(g=>Plans.Denies(g,page.Url));
-                    if(deny)wanted.Add((page,serviceFresh?decision.Explanation:"后台连接暂未恢复，当前规则范围继续保护。"));
-                }
-            }
+            var wanted=continuity.Select(now,foreground.ToInt64(),(int)pid,bounds,current,now-received<=4000);
             while(masks.Count<wanted.Count)masks.Add(new ViewMask());
             for(int i=0;i<masks.Count;i++){
-                if(i<wanted.Count){var target=wanted[i];masks[i].Message("当前网页已受限制",target.Text+"\nAI仍可读取和操作页面；切换到其他网页或软件可继续工作。");masks[i].Place(target.Page.Rectangle);shown.Add(ManualViewingRules.Key(target.Page.Url));}else masks[i].Hide();
+                if(i<wanted.Count){
+                    var target=wanted[i];
+                    bool canContinue=target.Continuation!=null;
+                    masks[i].Message(canContinue?"要继续观看吗？":"当前网页已受限制",canContinue?
+                        "刚才的观看可能偏离当前任务。继续观看会照常使用剩余额度。":
+                        target.Text+"\nAI仍可读取和操作页面；切换到其他网页或软件可继续工作。");
+                    masks[i].Place(target.Bounds);shown.Add(target.Key);held|=target.Held;
+                }else masks[i].Hide();
             }
-        }catch{success=false;shown.Clear();foreach(var mask in masks)mask.Hide();for(int i=masks.Count-1;i>=0;i--)if(masks[i].IsDisposed)masks.RemoveAt(i);}
-        lock(gate){uiFault=!success;rendered=shown.ToImmutable();applied=success&&current!=null&&now-received<=4000?current.Fingerprint:"";}
+            var prompt=wanted.FirstOrDefault(target=>target.Continuation!=null);
+            if(prompt==null)continueButton.Hide();
+            else{
+                try{
+                    var box=prompt.Bounds;
+                    continueButton.Message("继续观看","");
+                    continueButton.Place(new Rectangle(box.Left+(box.Width-120)/2,box.Top+Math.Min(box.Height-36,box.Height/2+78),120,32));
+                    offer=prompt.Continuation;
+                }catch{continueButton.Hide();}
+            }
+        }catch{success=false;shown.Clear();continueButton.Hide();foreach(var mask in masks)mask.Hide();for(int i=masks.Count-1;i>=0;i--)if(masks[i].IsDisposed)masks.RemoveAt(i);}
+        lock(gate){continueOffer=offer;uiFault=!success;holding=success&&held;rendered=shown.ToImmutable();applied=success&&current!=null&&now-received<=4000?current.Fingerprint:"";}
     }
-    protected override void Dispose(bool disposing){if(disposing){stop.Cancel();timer.Stop();timer.Dispose();foreach(var mask in masks)mask.Dispose();stop.Dispose();}base.Dispose(disposing);}
+    protected override void Dispose(bool disposing){if(disposing){stop.Cancel();timer.Stop();timer.Dispose();continueButton.Dispose();foreach(var mask in masks)mask.Dispose();stop.Dispose();}base.Dispose(disposing);}
 }

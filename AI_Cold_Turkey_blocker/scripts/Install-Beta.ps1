@@ -24,6 +24,11 @@ function Assert-BetaProtected([string]$Path) {
 function Read-BetaManifest([string]$Folder) {
     $taskManifest=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Folder 'MANIFEST.json') | ConvertFrom-Json
     if($taskManifest.kind -cne 'AICT_INTEGRATED_BETA_V1') { throw 'Wrong integrated package.' }
+    if($taskManifest.PSObject.Properties['architecture']){
+        $taskNative=(Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name PROCESSOR_ARCHITECTURE).PROCESSOR_ARCHITECTURE
+        $taskExpected=switch($taskNative){'AMD64'{'x64'} 'ARM64'{'arm64'} default{throw 'Unsupported Windows architecture.'}}
+        if($taskManifest.architecture -cne $taskExpected){throw ('This computer needs the '+$taskExpected+' package.')}
+    }
     foreach($taskFile in $taskManifest.files.PSObject.Properties) { if($taskFile.Name -match '(^[\\/]|\.\.|:)' -or (Get-FileHash -LiteralPath (Join-Path $Folder $taskFile.Name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $taskFile.Value) { throw ('Package integrity mismatch: '+$taskFile.Name) } }
     return $taskManifest
 }

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import struct
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,21 +13,45 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def pe_machine(path):
+    with path.open('rb') as stream:
+        assert stream.read(2) == b'MZ', path.name
+        stream.seek(0x3c)
+        offset, = struct.unpack('<I', stream.read(4))
+        stream.seek(offset)
+        assert stream.read(4) == b'PE\x00\x00', path.name
+        machine, = struct.unpack('<H', stream.read(2))
+        return machine
+
+
 def main():
     import argparse
     parser=argparse.ArgumentParser()
     parser.add_argument('--host',action='store_true',help='Package the persistent host build; short trial is an optional installer choice')
     parser.add_argument('--host-trial',action='store_true',help=argparse.SUPPRESS)
+    parser.add_argument('--architecture', choices=('x64','arm64'), default='x64')
     args=parser.parse_args()
     if args.host_trial:parser.error('Use --host for the current release; choose optional short trial in the installation wizard')
     host=args.host
     root = Path(__file__).resolve().parents[1]
-    build = json.loads((root / ('lab/build/host-trial/last-build.json' if host else 'lab/build/beta/last-build.json')).read_text('utf-8-sig'))
+    architecture = args.architecture
+    family = ('host-trial' if host else 'beta') + ('-arm64' if architecture == 'arm64' else '')
+    build_dir = root / 'lab/build' / family
+    build = json.loads((build_dir / 'last-build.json').read_text('utf-8-sig'))
     payload = Path(build['payloadDirectory']).resolve()
-    payload.relative_to((root / ('lab/build/host-trial' if host else 'lab/build/beta')).resolve())
-    ui = json.loads((payload / 'ui-self-test/result.json').read_text('utf-8-sig'))
-    assert ui['passed'] and ui['systemWrites'] is False
-    output = root / ('dist/AICT-self-use-full-v17.zip' if host else 'dist/AICT-self-use-beta-v1.zip')
+    payload.relative_to(build_dir.resolve())
+    assert build['architecture'] == architecture
+    if architecture == 'x64':
+        ui = json.loads((payload / 'ui-self-test/result.json').read_text('utf-8-sig'))
+        assert ui['passed'] and ui['systemWrites'] is False
+    machine = {'x64': 0x8664, 'arm64': 0xaa64}[architecture]
+    for component, folder_name in (('Service','Service'),('Agent','Agent'),('Viewer','Viewer'),('Desktop','App')):
+        assert pe_machine(payload / folder_name / f'Aict.Beta.{component}.exe') == machine, component
+        assert pe_machine(payload / folder_name / 'coreclr.dll') == machine, folder_name
+    assert pe_machine(payload / 'Service/e_sqlite3.dll') == machine
+    version = re.search(r'Release="([0-9.]+)"', (root / 'src/Aict.Beta.Core/Protocol.cs').read_text('utf-8-sig')).group(1)
+    output = root / 'dist' / (f'v{version}/AICT-full-win-{architecture}.zip' if host else 'AICT-self-use-beta-v1.zip')
+    output.parent.mkdir(parents=True, exist_ok=True)
     sidecar = output.with_suffix('.zip.sha256')
     if output.exists() or sidecar.exists():
         raise FileExistsError('Frozen release exists; choose a new version')
@@ -72,7 +97,7 @@ def main():
             files['Sources/tests/Aict.Core.Tests/' + path.name] = path
     for name in ('Test-BetaGuards.ps1', 'Test-BetaBindings.ps1', 'extension-rules.test.mjs'):
         files['Sources/tests/' + name] = root / 'tests' / name
-    for name in ('Build-Beta.ps1', 'package_beta.py'):
+    for name in ('Build-Beta.ps1', 'package_beta.py', 'Update-Release.ps1'):
         files['Sources/scripts/' + name] = root / 'scripts' / name
     contents = {
         '开始使用.txt': ('专注计划 · 自用测试版\r\n\r\n'
@@ -97,7 +122,7 @@ def main():
     key_hash = hashlib.sha256(base64.b64decode(extension['key'])).hexdigest()[:32]
     extension_id = ''.join(chr(ord('a') + int(x, 16)) for x in key_hash)
     assert extension_id == (payload / 'Extension/extension-id.txt').read_text().strip()
-    manifest = {'kind': 'AICT_INTEGRATED_BETA_V1', 'version': '0.14.0' if host else '0.1.0',
+    manifest = {'kind': 'AICT_INTEGRATED_BETA_V1', 'version': version if host else '0.1.0', 'architecture': architecture,
                 'created_utc': datetime.now(timezone.utc).isoformat(), 'vmware_only': not host, 'host_trial':False, 'continuous_use_default':host, 'optional_short_trial':host, 'trial_minutes':None,
                 'normal_entry': '专注计划.exe', 'requires_command_line': False,
                 'extension_id': extension_id, 'extension_deployment': 'UNPACKED_SELF_USE' if host else 'UNPACKED_VM_TEST_ONLY',
@@ -130,16 +155,23 @@ def main():
     final_hash = digest(output)
     with sidecar.open('x', encoding='utf-8') as stream:
         stream.write(final_hash + '  ' + output.name + '\n')
+    if host:
+        release_assets=[]
+        for cpu in ('x64','arm64'):
+            asset=output.parent / f'AICT-full-win-{cpu}.zip'
+            if not asset.is_file() or not asset.with_suffix('.zip.sha256').is_file():
+                break
+            release_assets.append({
+                'name': asset.name, 'size': asset.stat().st_size, 'digest': 'sha256:'+digest(asset),
+                'browser_download_url': f'https://github.com/Saner123321/AI_Time_Control/releases/download/v{version}/{asset.name}'
+            })
+        if len(release_assets)==2:
+            index={'tag_name':'v'+version,'prerelease':False,'draft':False,'assets':release_assets}
+            (output.parent/'AICT-release.json').write_text(json.dumps(index,indent=2)+'\n',encoding='utf-8')
     receipt = {'package': str(output), 'bytes': output.stat().st_size, 'sha256': final_hash,
                'entries': len(files) + len(contents), 'build_directory': build['buildDirectory'],
                'manifest_sha256': all_hashes['MANIFEST.json'],
                'windows_integration_acceptance': 'NOT_RUN'}
-    if host:
-        extracted=root/'dist/AICT-self-use-full-v17'
-        if extracted.exists():raise FileExistsError('Host trial folder already exists')
-        with zipfile.ZipFile(output) as archive:archive.extractall(extracted)
-        assert all(digest(extracted/name)==expected for name,expected in all_hashes.items())
-        receipt['extracted_directory']=str(extracted)
     print(json.dumps(receipt, ensure_ascii=False))
 
 

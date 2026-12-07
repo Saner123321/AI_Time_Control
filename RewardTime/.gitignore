@@ -1,0 +1,5 @@
+__pycache__/
+android/build/
+local/
+*.sqlite*
+*.pem

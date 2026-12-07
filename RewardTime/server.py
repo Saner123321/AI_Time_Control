@@ -1,0 +1,255 @@
+"""Windows reward host. Local administration and scoped Android HTTPS use separate listeners."""
+import argparse
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import hmac
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import os
+from pathlib import Path
+import secrets
+import ssl
+import threading
+import time
+import uuid
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+
+from adapters import aict_events, current_anki_events, latest_anki_profile, macro_events, todoist_events
+from ledger import Ledger, Refusal
+from windows_bridge import WindowsBridge, atomic_write, pipe_call
+
+
+HERE = Path(__file__).resolve().parent
+LOCAL_PORT = 18765
+ANDROID_PORT = 18443
+
+
+def paired_endpoint(root, address, port):
+    cert, key, token = (root / name for name in ("tls-cert.pem", "tls-key.pem", "android-token"))
+    if not cert.exists():
+        signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "RewardTime local host")])
+        now = datetime.now(timezone.utc)
+        certificate = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                       .public_key(signing_key.public_key()).serial_number(x509.random_serial_number())
+                       .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=730))
+                       .sign(signing_key, hashes.SHA256()))
+        atomic_write(key, signing_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                   serialization.NoEncryption()))
+        atomic_write(cert, certificate.public_bytes(serialization.Encoding.PEM))
+    if not token.exists():
+        atomic_write(token, secrets.token_hex(32).encode("ascii"))
+    fingerprint = x509.load_pem_x509_certificate(cert.read_bytes()).fingerprint(hashes.SHA256()).hex()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    return context, f"https://{address}:{port}", token.read_text(), fingerprint
+
+
+class Host:
+    def __init__(self, ledger, bridge=None):
+        self.ledger, self.bridge = ledger, bridge
+        self.sync = {}
+        self.stop = threading.Event()
+        self.publish_lock = threading.Lock()
+
+    def pump(self, anki, anki_root, token, macro, macro_pattern, interval=60):
+        last_todoist = None
+        while not self.stop.is_set():
+            sources = {}
+            if anki:
+                sources["Anki"] = lambda: current_anki_events(anki, anki_root)
+            if macro:
+                sources["MacroDroid"] = lambda: macro_events(macro.read_text(encoding="utf-8-sig").splitlines(), macro_pattern)
+            if self.bridge:
+                sources["专注计划"] = lambda: aict_events(pipe_call(self.bridge.run_id, "GetActivities")["activities"])
+            now = time.monotonic()
+            if token and (last_todoist is None or now - last_todoist >= 300):
+                sources["Todoist"] = lambda: todoist_events(token)
+                last_todoist = now
+            for name, fetch in sources.items():
+                try:
+                    result = self.ledger.ingest(list(fetch()))
+                    self.sync[name] = f'已同步（新增 {result["inserted"]} 条）'
+                except Exception as error:
+                    self.sync[name] = f"同步失败（{type(error).__name__}）"
+            if self.bridge:
+                try:
+                    with self.publish_lock:
+                        self.bridge.recover(self.ledger)
+                except (OSError, ValueError):
+                    self.sync["Windows 兑换"] = "待确认，下一次同步重试"
+            self.stop.wait(interval)
+
+
+def handler(host, *, local_port=None, android_token=None):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, payload, status=HTTPStatus.OK, content_type="application/json; charset=utf-8"):
+            if not isinstance(payload, bytes):
+                payload = json.dumps(payload, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def allowed(self):
+            if local_port is not None:
+                authority = f"127.0.0.1:{local_port}"
+                return self.headers.get("Host") == authority and self.headers.get("Origin") in (None, f"http://{authority}")
+            supplied = self.headers.get("Authorization", "")
+            return supplied.isascii() and hmac.compare_digest(supplied, f"Bearer {android_token}")
+
+        def do_GET(self):
+            if not self.allowed():
+                self.send({"error": "连接未授权"}, HTTPStatus.FORBIDDEN)
+                return
+            if self.path == "/v1/account":
+                snapshot = host.ledger.snapshot()
+                if local_port is not None:
+                    snapshot["sync"] = host.sync.copy()
+                    state = host.bridge.status() if host.bridge else {}
+                    snapshot["windows"] = {"eligible": bool(state.get("eligible")), "active": bool(state.get("activeId"))}
+                else:
+                    snapshot = {key: snapshot[key] for key in ("balance", "earned_today", "cap", "focus_seconds")}
+                self.send(snapshot)
+                return
+            files = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/styles.css": ("styles.css", "text/css")}
+            if local_port is not None and self.path in files:
+                filename, media = files[self.path]
+                self.send((HERE / "ui" / filename).read_bytes(), content_type=media + "; charset=utf-8")
+            else:
+                self.send({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self):
+            if not self.allowed() or (local_port is not None and self.headers.get("X-Reward-Time") != "local"):
+                self.send({"error": "连接未授权"}, HTTPStatus.FORBIDDEN)
+                return
+            try:
+                self.connection.settimeout(6)
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1_000_000 or self.headers.get_content_type() != "application/json":
+                    raise Refusal("请求大小或格式不正确")
+                data = json.loads(self.rfile.read(size))
+                result = self.action(data)
+                self.send(result)
+            except (Refusal, KeyError, TypeError, ValueError) as error:
+                self.send({"error": str(error) if isinstance(error, Refusal) else "请求格式不正确"}, HTTPStatus.BAD_REQUEST)
+            except Exception as error:
+                self.send({"error": f"操作未确认（{type(error).__name__}），请查看余额和流水"}, HTTPStatus.SERVICE_UNAVAILABLE)
+
+        def action(self, data):
+            if local_port is None:
+                if self.path != "/v1/curbox/redeem" or data.get("condition") != "reward10.v1":
+                    raise Refusal("Curbox 兑换条件无效")
+                return host.ledger.redeem("curbox", data["request"], 10)
+            if self.path == "/v1/windows/redeem" and host.bridge:
+                with host.publish_lock:
+                    return host.bridge.redeem(host.ledger, data["request"], data["minutes"])
+            if self.path == "/v1/tasks/plan":
+                host.ledger.plan_task(data["task"], data["minutes"])
+                return {"ok": True}
+            if self.path == "/v1/tasks/verify":
+                return {"earned": host.ledger.verify_task(data["event"])}
+            if self.path == "/v1/macro/import":
+                return host.ledger.ingest(list(macro_events(data["text"].splitlines(), data.get("pattern"))))
+            raise Refusal("该操作尚未配置")
+
+    return Handler
+
+
+def find_run_id():
+    import win32service
+
+    with closing(win32service.OpenSCManager(None, None, win32service.SC_MANAGER_ENUMERATE_SERVICE)) as manager:
+        services = win32service.EnumServicesStatus(manager, win32service.SERVICE_WIN32, win32service.SERVICE_ACTIVE)
+    detected = [name.removeprefix("AICT-Beta-") for name, _, status in services
+                if status[1] == win32service.SERVICE_RUNNING and name.startswith("AICT-Beta-")]
+    return uuid.UUID(detected[0]).hex if len(detected) == 1 else None
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    local = Path(os.environ["LOCALAPPDATA"]) if "LOCALAPPDATA" in os.environ else Path.home() / ".local" / "share"
+    parser.add_argument("--data", type=Path, default=local / "RewardTime")
+    anki_group = parser.add_mutually_exclusive_group()
+    anki_group.add_argument("--anki", type=Path)
+    anki_group.add_argument("--anki-auto", action="store_true")
+    parser.add_argument("--macro-log", type=Path)
+    parser.add_argument("--macro-pattern")
+    parser.add_argument("--run-id")
+    parser.add_argument("--cap", type=int, default=60)
+    parser.add_argument("--local-port", type=int, default=LOCAL_PORT)
+    parser.add_argument("--android-bind", help="Windows 在私有网络上的 IPv4 地址")
+    parser.add_argument("--android-port", type=int, default=ANDROID_PORT)
+    parser.add_argument("--prepare-windows", metavar="GROUP_UUID")
+    parser.add_argument("--list-windows", action="store_true")
+    args = parser.parse_args()
+    root = args.data.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    run_id = args.run_id or (find_run_id() if os.name == "nt" else None)
+    bridge = WindowsBridge(root, run_id) if run_id else None
+    if args.list_windows:
+        if not bridge:
+            parser.error("未找到运行中的专注计划，请通过 --run-id 指定安装 ID")
+        reply = pipe_call(run_id, "ExportJson")
+        print(f"专注计划安装 ID {run_id}")
+        for group in json.loads(reply["exportText"])["policy"]["groups"]:
+            quota = group.get("dailyQuota") or group.get("quotaSlots")
+            if group["enabled"] and quota and "AllowSelected" not in (group["applicationMode"], group["websiteMode"]):
+                print(group["id"], group["name"])
+        return
+    if args.prepare_windows:
+        if not bridge:
+            parser.error("请通过 --run-id 指定专注计划的安装 ID")
+        print(bridge.prepare(args.prepare_windows))
+        return
+    host = Host(Ledger(root / "account.sqlite", args.cap), bridge)
+    anki_root = (Path(os.environ["APPDATA"]) / "Anki2").resolve() if "APPDATA" in os.environ else None
+    anki = args.anki.resolve() if args.anki else None
+    if args.anki_auto and anki_root:
+        anki = latest_anki_profile(anki_root)
+        if anki:
+            print(f"使用 Anki 配置 {anki.parent.name}", flush=True)
+        else:
+            print("没有找到可读取的 Anki 复习配置", flush=True)
+    local_http = ThreadingHTTPServer(("127.0.0.1", args.local_port), handler(host, local_port=args.local_port))
+    remote_http = None
+    try:
+        if args.android_bind:
+            address = ipaddress.IPv4Address(args.android_bind)
+            if not (address.is_private and not address.is_unspecified and not address.is_link_local):
+                parser.error("请选择一条明确的私有 IPv4 地址")
+            tls, url, token, fingerprint = paired_endpoint(root, str(address), args.android_port)
+            remote_http = ThreadingHTTPServer((str(address), args.android_port), handler(host, android_token=token))
+            remote_http.socket = tls.wrap_socket(remote_http.socket, server_side=True, do_handshake_on_connect=False)
+            threading.Thread(target=remote_http.serve_forever, daemon=True).start()
+            print(f"Android 配对\n地址 {url}\n令牌 {token}\n证书 SHA-256 {fingerprint}", flush=True)
+        sources = (anki, anki_root, os.environ.get("REWARDTIME_TODOIST_TOKEN"), args.macro_log, args.macro_pattern)
+        threading.Thread(target=host.pump, args=sources, daemon=True).start()
+        print(f"本机界面 http://127.0.0.1:{args.local_port}", flush=True)
+        local_http.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        host.stop.set()
+        local_http.server_close()
+        if remote_http:
+            remote_http.shutdown()
+            remote_http.server_close()
+
+
+if __name__ == "__main__":
+    main()

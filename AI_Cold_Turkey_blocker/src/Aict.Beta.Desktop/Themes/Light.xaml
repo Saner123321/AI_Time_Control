@@ -1,0 +1,19 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="Canvas" Color="#F0F3FA"/>
+    <SolidColorBrush x:Key="Rail" Color="#C7E6EAF5"/>
+    <SolidColorBrush x:Key="Ink" Color="#17243C"/>
+    <SolidColorBrush x:Key="Muted" Color="#495773"/>
+    <SolidColorBrush x:Key="CardFill" Color="#EBFFFFFF"/>
+    <SolidColorBrush x:Key="Field" Color="#FFFAFBFE"/>
+    <SolidColorBrush x:Key="Soft" Color="#E8EDF7"/>
+    <SolidColorBrush x:Key="Outline" Color="#CDD5E4"/>
+    <SolidColorBrush x:Key="Accent" Color="#454FAF"/>
+    <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Selection" Color="#DDE3FD"/>
+    <SolidColorBrush x:Key="AccentInk" Color="#313C91"/>
+    <SolidColorBrush x:Key="Good" Color="#146550"/>
+    <SolidColorBrush x:Key="Error" Color="#A02943"/>
+    <SolidColorBrush x:Key="BackdropVeil" Color="#AFF0F3FA"/>
+    <Color x:Key="ShadowColor">#35435078</Color>
+</ResourceDictionary>

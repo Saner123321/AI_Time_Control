@@ -10,7 +10,7 @@ internal sealed class Browsers:IDisposable {
     readonly NetworkGate gate=new();readonly List<OwnedRegistry> owned;readonly Dictionary<string,string> paths;
     readonly string journal=Path.Combine(Env.Root,"state","registry-owned.json");
     long pathsChecked=-10000;
-    readonly Dictionary<string,long> missingSince=[];readonly HashSet<string> closedOnce=[];
+    readonly BrowserProtectionDiagnostics protectionDiagnostics=new();
     public IReadOnlyDictionary<string,string> Paths=>paths;
     readonly Dictionary<string,BrowserNetworkState> networkStates=[];public ImmutableArray<BrowserNetworkState> NetworkStates=>networkStates.Values.ToImmutableArray();
     public Browsers() {owned=File.Exists(journal)?PolicyJson.Parse<List<OwnedRegistry>>(File.ReadAllText(journal)):[];paths=FindPaths();string file=Path.Combine(Env.Root,"state","browser-paths.json");if(File.Exists(file)){var old=PolicyJson.Parse<Dictionary<string,string>>(File.ReadAllText(file));var known=FindPaths(false);foreach(var pair in old)if(known.TryGetValue(pair.Key,out var name) && name==pair.Value)paths[pair.Key]=pair.Value;else throw new InvalidDataException("Saved browser path scope changed");}Env.Save(file,paths);}
@@ -60,13 +60,12 @@ internal sealed class Browsers:IDisposable {
         }
         return desired.Values.Any(v=>v);
     }
-    public async Task CloseLostBrowsers(WebPlan plan,ImmutableDictionary<string,bool> health,Terminator terminator,CancellationToken ct) {
+    public void ObserveProtection(WebPlan plan,ImmutableDictionary<string,bool> health,ImmutableDictionary<string,string> reasons,long awakeMs) {
         foreach(string name in new[]{"Edge","Chrome"}){
-            if(!plan.Required || health.GetValueOrDefault(name)){missingSince.Remove(name);closedOnce.Remove(name);continue;}
-            if(!missingSince.TryGetValue(name,out long since)){missingSince[name]=Environment.TickCount64;continue;}
-            if(closedOnce.Contains(name) || Environment.TickCount64-since<5000)continue;
-            var targets=paths.Where(p=>p.Value==name && File.Exists(p.Key)).Select(p=>new ApplicationTarget(ApplicationTarget.Prefix+Aict.Desktop.AuthenticodeHash.Compute(p.Key)[2..],name,Path.GetFileName(p.Key),new FileInfo(p.Key).Length)).DistinctBy(t=>t.Id).ToImmutableArray();
-            await terminator.EnforceAsync(new(targets,[]),ct);closedOnce.Add(name);Env.Log("BrowserProtectionLost",new{browser=name,networkRestricted=true,existingWindowsClosedOnce=true});
+            var observed=protectionDiagnostics.Observe(name,plan.Required,health.GetValueOrDefault(name),awakeMs,reasons.GetValueOrDefault(name)??"readiness_unavailable");
+            if(observed is null)continue;
+            var network=networkStates.GetValueOrDefault(name);
+            Env.Log("BrowserProtectionGap",new{browser=name,kind=observed.Kind,durationMs=observed.DurationMs,reason=observed.Reason,networkConfirmed=network?.Confirmed??false,networkRestricted=network?.Restricted,existingWindowsKept=true,processesTerminated=false});
         }
     }
     public void Restore() {

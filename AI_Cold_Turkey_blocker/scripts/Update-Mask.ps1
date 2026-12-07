@@ -12,12 +12,12 @@ $taskAgentName='AICT-Beta-Agent-32c8bab7ba164a01b5988c4c7c03554f'
 $taskSafetyName='AICT-Beta-TrialSafety-32c8bab7ba164a01b5988c4c7c03554f'
 $taskSafetyPaused=$false;$taskSafetyTrigger=$null;$taskSafetyWasEnabled=$false
 
-$taskStatus=[ordered]@{kind='AICT_MASK_V17_UPDATE';updaterVersion='17.0';atUtc=[DateTimeOffset]::UtcNow.ToString('o');root=$taskRoot;phase='checking';failedPhase=$null;completed=$false;continuousUse=$true;obsoleteSafetyRemoved=$false;desktopStartup=$null;rulesReset=$false;databaseReplaced=$false;newServiceStartAttempted=$false;newServiceStarted=$false;rollbackBeforeServiceStart=$false;oldBackendRestored=$false;collectorRestartRequested=$false;browserBridgeRestored=$false;rollbackErrors=@();modifiedFiles=@();error=$null}
+$taskStatus=[ordered]@{kind='AICT_MASK_V32_UPDATE';updaterVersion='32.0';atUtc=[DateTimeOffset]::UtcNow.ToString('o');root=$taskRoot;phase='checking';failedPhase=$null;completed=$false;continuousUse=$true;obsoleteSafetyRemoved=$false;desktopStartup=$null;rulesReset=$false;databaseReplaced=$false;newServiceStartAttempted=$false;newServiceStarted=$false;rollbackBeforeServiceStart=$false;oldBackendRestored=$false;collectorRestartRequested=$false;browserBridgeRestored=$false;rollbackErrors=@();modifiedFiles=@();error=$null}
 $taskBackup=$null;$taskAgentWasEnabled=$false;$taskStopped=$false;$taskHost=$null;$taskInstalled=$null;$taskMetadata=$null
 $taskPackage=$PSScriptRoot;$taskModifiedFiles=New-Object 'System.Collections.Generic.List[string]'
 function Test-UpdateViewerReady($Viewing) {
     if($null -eq $Viewing){return $false}
-    return ($Viewing.connected -and $Viewing.processProtected -and ($Viewing.applied -or ($Viewing.observation -ceq 'Unavailable' -and $Viewing.visiblePages -eq 0 -and $Viewing.requiredMasks -eq 0 -and $Viewing.renderedMasks -eq 0 -and $Viewing.fault -like '内置网页暂未识别：*')))
+    return ($Viewing.connected -and $Viewing.processProtected -and ($Viewing.applied -or ($Viewing.observation -ceq 'Unavailable' -and $Viewing.visiblePages -eq 0 -and $Viewing.requiredMasks -eq 0 -and $Viewing.renderedMasks -eq 0 -and $Viewing.fault -like '内置网页暂未识别：*') -or ($Viewing.fault -ceq '网页刷新或识别中断，继续遮挡浏览区域' -and $Viewing.renderedMasks -gt 0 -and $Viewing.renderedMasks -ge $Viewing.requiredMasks) -or ($Viewing.fault -ceq '网页已部分识别，其余浏览区域继续保护' -and $Viewing.renderedMasks -ge $Viewing.requiredMasks)))
 }
 function Save-UpdateStatus { [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'update-result.json'),($taskStatus|ConvertTo-Json -Depth 12),(New-Object Text.UTF8Encoding($false))) }
 function Set-UpdateOwner([string]$Path) { $taskAcl=Get-Acl -LiteralPath $Path;$taskAcl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')));Set-Acl -LiteralPath $Path -AclObject $taskAcl }
@@ -158,7 +158,7 @@ try {
     if(@($taskAgent.Actions).Count -ne 1 -or $taskAgent.Actions[0].Execute -ine (Join-Path $taskRoot 'Agent\Aict.Beta.Agent.exe') -or $taskAgent.Actions[0].Arguments -cne '--session-agent') { throw 'Owned collector task changed.' }
     $taskAgentWasEnabled=$taskAgent.State -ne 'Disabled'
     $taskUpdates=Join-Path $taskRoot 'state\updates';if(-not(Test-Path -LiteralPath $taskUpdates)){$null=New-Item -ItemType Directory -Path $taskUpdates;Set-UpdateOwner $taskUpdates};Assert-UpdateProtected $taskUpdates
-    $taskBackup=Join-Path $taskUpdates ('mask-v17-'+[DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'));$null=New-Item -ItemType Directory -Path $taskBackup;Set-UpdateOwner $taskBackup
+    $taskBackup=Join-Path $taskUpdates ('mask-v32-'+[DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'));$null=New-Item -ItemType Directory -Path $taskBackup;Set-UpdateOwner $taskBackup
     foreach($taskFile in $taskMetadata.files.PSObject.Properties) { $taskSource=Join-Path $taskRoot $taskFile.Name;if(Test-Path -LiteralPath $taskSource){$taskDest=Join-Path $taskBackup $taskFile.Name;$null=New-Item -ItemType Directory -Path (Split-Path -Parent $taskDest) -Force;Copy-Item -LiteralPath $taskSource -Destination $taskDest} }
     foreach($taskNamePart in @('MANIFEST.json','SHA256SUMS.txt')) { Copy-Item -LiteralPath (Join-Path $taskRoot $taskNamePart) -Destination (Join-Path $taskBackup $taskNamePart) }
     foreach($taskEntry in @(Get-ChildItem -LiteralPath $taskBackup -Recurse)){Set-UpdateOwner $taskEntry.FullName;Assert-UpdateProtected $taskEntry.FullName}
@@ -199,7 +199,7 @@ try {
     $taskStartedUtc=[DateTime]::UtcNow;$taskStatus.newServiceStartAttempted=$true;Start-Service -Name $taskName;$taskStatus.newServiceStarted=$true;Start-ScheduledTask -TaskName $taskAgentName
     Set-UpdatePhase 'checking-health'
     $taskWatch=[Diagnostics.Stopwatch]::StartNew();$taskHealthy=$false
-    while($taskWatch.Elapsed.TotalSeconds -lt 100){try{$taskStatusPath=Join-Path $taskRoot 'state\status.json';$taskObserved=Get-Content -Raw -Encoding UTF8 -LiteralPath $taskStatusPath|ConvertFrom-Json;if($taskObserved.status.revision -ceq 'mask-v17' -and $taskObserved.status.mode -ceq 'HOST_CONTINUOUS' -and $null -eq $taskObserved.status.trialEndsUtc -and -not $taskObserved.status.trialExpired -and (Get-Item -LiteralPath $taskStatusPath).LastWriteTimeUtc -ge $taskStartedUtc -and $taskObserved.status.storageHealthy -and $taskObserved.status.telemetryConnected -and $taskObserved.status.execution.confirmed -and $taskObserved.status.clockConsistent -and (Test-UpdateViewerReady $taskObserved.status.websites.manualViewing)){$taskHealthy=$true;break}}catch{};Start-Sleep -Milliseconds 500}
+    while($taskWatch.Elapsed.TotalSeconds -lt 100){try{$taskStatusPath=Join-Path $taskRoot 'state\status.json';$taskObserved=Get-Content -Raw -Encoding UTF8 -LiteralPath $taskStatusPath|ConvertFrom-Json;if($taskObserved.status.revision -ceq 'mask-v32' -and $taskObserved.status.mode -ceq 'HOST_CONTINUOUS' -and $null -eq $taskObserved.status.trialEndsUtc -and -not $taskObserved.status.trialExpired -and (Get-Item -LiteralPath $taskStatusPath).LastWriteTimeUtc -ge $taskStartedUtc -and $taskObserved.status.storageHealthy -and $taskObserved.status.telemetryConnected -and $taskObserved.status.execution.confirmed -and $taskObserved.status.clockConsistent -and (Test-UpdateViewerReady $taskObserved.status.websites.manualViewing)){$taskHealthy=$true;break}}catch{};Start-Sleep -Milliseconds 500}
     if(-not $taskHealthy){throw 'Updated backend did not confirm healthy status; data and new files retained.'}
     Complete-UpdateTrialSafety
     Set-UpdatePhase 'configuring-login-startup'

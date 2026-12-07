@@ -16,7 +16,7 @@ public static class BlockExplanations {
             case BlockReason.TimedBlock:if(group.BlockUntilUtc is {} until)lines.Add("倒计时封锁尚未结束，将于 "+Local(until)+" 结束。");break;
             case BlockReason.QuotaExhausted:
             case BlockReason.UsageGap:
-                foreach(var q in QuotaSchedules.Specs(group)){var p=QuotaPeriods.At(policy,q,clock.EffectiveUtc);if(!p.Contains(clock.EffectiveUtc))continue;var account=usage.Get(group.Id,p.Day,q.Id);
+                foreach(var q in QuotaSchedules.Specs(group)){var p=QuotaPeriods.At(policy,q,clock.EffectiveUtc);if(!p.Contains(clock.EffectiveUtc))continue;var account=usage.GetCombined(group.Id,p.Day,q.Id);
                     if(r==BlockReason.QuotaExhausted && !account.UnresolvedGap && account.ChargedTicks>=q.Limit.Ticks)lines.Add(QuotaSchedules.Label(q)+" 的 "+q.Limit.TotalMinutes.ToString("0.##",CultureInfo.InvariantCulture)+" 分钟额度已用完"+(account.GapChargedTicks>0?"（包含采集失联扣时）":"")+"，本时段至 "+Local(p.EndUtc)+"。");
                     if(r==BlockReason.UsageGap && account.UnresolvedGap)lines.Add(QuotaSchedules.Label(q)+" 的旧版使用记录不完整，缺失时长尚待换算；请在软件中检查迁移状态。");
                 }break;

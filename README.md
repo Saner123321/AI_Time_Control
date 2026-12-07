@@ -1,16 +1,18 @@
 # AI_Time_Control
 
+[奖励时间 MVP](RewardTime/README.md) 连接 Anki、MacroDroid 和 Todoist 的学习记录，使用 Curbox 与专注计划兑现奖励。
+
 ## 下载与安装
 
-[下载 Windows 11 x64 完整预览安装包](https://github.com/Saner123321/AI_Time_Control/releases/download/v0.14.0-preview.1/AICT-self-use-full-v17.zip) · [发行说明与 SHA256 校验](https://github.com/Saner123321/AI_Time_Control/releases/tag/v0.14.0-preview.1)
+[下载 Windows 11 x64 或 ARM64 完整安装包](https://github.com/Saner123321/AI_Time_Control/releases/latest)
 
 完整解压ZIP，双击根目录“专注计划.exe”，按提示安装；日常从开始菜单打开，无需安装Python或.NET SDK。首次安装为空规则，不带开发者的使用数据。详见[完整安装说明](AI_Cold_Turkey_blocker/docs/INSTALLATION.md)。
 
-当前预览范围：中文界面、Windows 11 x64、单个管理员账户；请在需要管理的账户中安装并使用同一账户确认UAC。标准账户改用另一个管理员账户提权安装的场景暂不支持。Edge/Chrome组件需手动加载，尚未商店发布；其他电脑上的完整安装兼容尚未验收，管理员仍有恢复权。历史“修复/更新.exe”不是通用首次安装包。
+在需要管理的 Windows 账户中完成安装并使用同一账户确认 UAC。Edge 和 Chrome 组件需要手动加载，详见安装说明。
 
 ## 项目说明
 
-Windows 11 自用强制封锁软件，源码位于 [AI_Cold_Turkey_blocker](AI_Cold_Turkey_blocker)。当前实现到 **v17：原生遮挡可见与置顶检查**，新增“软件设置”自启动开关；保留ChatGPT内置网页观看保护，沿用日程、分段额度、白名单和网页例外，只遮挡前台人工观看，保留AI操作能力。规则与统计持续保存，主界面显示实际连接和遮挡执行状态；管理员具有最终恢复权。
+专注计划是 Windows 11 的应用与网站封锁工具，源码位于 [AI_Cold_Turkey_blocker](AI_Cold_Turkey_blocker)。源码包含 ChatGPT 和 DeepSeek Harness 内置浏览器的前台网页保护，以及 B 站视频投稿标题识别。已发布安装包的功能以对应发行说明为准。
 
 支持应用与网站封锁、每周计划、倒计时和循环、每日或分段额度、网址通配符、例外备注与分组、使用记录及导出。规则收紧可立即生效，放宽按已有等待时间生效；等待期间原规则继续运行。
 
@@ -30,7 +32,7 @@ node --test .\AI_Cold_Turkey_blocker\tests\extension-*.test.mjs
 powershell.exe -NoProfile -File .\AI_Cold_Turkey_blocker\tests\Test-ContinuousUse.ps1
 ```
 
-构建结果在 `AI_Cold_Turkey_blocker/lab/build/host-trial`。上述构建和自测不安装服务、不应用封锁策略；真实安装、浏览器加载与首次封锁由用户另行操作。构建所需的小型无害应用夹具已包含在 `build-fixtures`。需要新安装包时，再运行 `python .\AI_Cold_Turkey_blocker\scripts\package_beta.py --host`，输出独立的v17完整包；已有安装使用对应更新包。
+构建结果在 `AI_Cold_Turkey_blocker/lab/build/host-trial`。上述步骤执行构建和自测。构建所需的小型无害应用夹具已包含在 `build-fixtures`。需要生成完整包时，再运行 `python .\AI_Cold_Turkey_blocker\scripts\package_beta.py --host`。
 
 ## 内容与验证
 

@@ -1,10 +1,42 @@
-import {denies, normalized} from './rules.js';
+import {denies, normalized, studyKey, isSearchedVideo} from './rules.js';
 import {blockingReasons} from './reasons.js';
 import {NetworkRecovery} from './network-recovery.js';
 import {navigationRules,FAST_ALLOW_ID} from './navigation.js';
-const recovery=new NetworkRecovery();let pendingSince=0,urgent=false;
+import {labels,reviewReport} from './review-models.js';
+const recovery=new NetworkRecovery();let pendingSince=0,urgent=false,retryTimer=null,retryUntil=0;
 let port, pending=false, applied='', plan={groups:[],required:false}, profileId='', attemptedDomain=null, lastReadback=0;
-let operations=Promise.resolve(),nextGrant=1000000;const grants=new Map();
+let focusStatus=null,studyCheckKey=null,studyReview=null,reviewRecords=null;
+let continuation=null;
+function pauseFor(url,visitPlan=plan){
+  const blockers=visitPlan.groups.filter(group=>denies({groups:[group]},url));
+  return blockers.length===1?blockers[0].continuePauseUntilUtc:null;
+}
+function finishContinuation(accepted){
+  if(!continuation)return;
+  const {timer,reply}=continuation;continuation=null;
+  clearTimeout(timer);reply({accepted});
+}
+const reviewTabs=new Map();
+const reviewStorageKey='aictVideoReviews';
+async function recordedReviews(){
+  if(reviewRecords===null){
+    const saved=(await chrome.storage.local.get(reviewStorageKey))[reviewStorageKey];
+    reviewRecords=Array.isArray(saved)?saved:[];
+  }
+  return reviewRecords;
+}
+function planForVisit(url,current){
+  if(!current.reviewBilibili || !current.groups.some(group=>group.allowSearchedMixed) || !isSearchedVideo(url))return current;
+  const key=studyKey(url);
+  if(!reviewRecords?.some(row=>row.key===key&&row.label==='Mixed'))return current;
+  return {...current,groups:current.groups.filter(group=>!group.allowSearchedMixed)};
+}
+function videoTitleFor(metadata){
+  const value=metadata?.title;
+  const title=typeof value==='string'?value.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,250):'';
+  return title?{videoTitle:title}:{};
+}
+let operations=Promise.resolve(),nextGrant=1000000,checkedPlan='',cachedRules;const grants=new Map();
 async function checkedRules(next){
   let expected=navigationRules(next,chrome.runtime.getURL('gate.html'));const supported=await Promise.all(expected.map(r=>chrome.declarativeNetRequest.isRegexSupported({regex:r.condition.regexFilter,isCaseSensitive:false,requireCapturing:r.action.type==='redirect'})));
   if(expected.some((r,i)=>r.action.type==='redirect'&&!supported[i].isSupported)){expected=navigationRules(next,chrome.runtime.getURL('gate.html'),{universal:true});const checks=await Promise.all(expected.map(r=>chrome.declarativeNetRequest.isRegexSupported({regex:r.condition.regexFilter,isCaseSensitive:false,requireCapturing:r.action.type==='redirect'})));return expected.filter((r,i)=>{if(!checks[i].isSupported&&r.id<FAST_ALLOW_ID)throw Error('浏览器不支持当前封锁规则');return checks[i].isSupported;});}
@@ -14,13 +46,17 @@ function serial(f){const run=operations.then(f);operations=run.catch(()=>{});ret
 async function clearGrants(){const old=await chrome.declarativeNetRequest.getSessionRules();await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:old.map(r=>r.id)});grants.clear();}
 async function init(){
   const saved=await chrome.storage.local.get('profileId');profileId=saved.profileId || crypto.randomUUID().replaceAll('-','');
-  await chrome.storage.local.set({profileId});connect();
+  await chrome.storage.local.set({profileId});await recordedReviews();connect();
 }
 function connect(){
   if(port)return;
   try {
     const connection=chrome.runtime.connectNative('com.aict.beta');port=connection;
-    connection.onMessage.addListener(response=>serial(async()=>{
+    connection.onMessage.addListener(response=>{
+      if(port!==connection)return;
+      // The native host wakes the worker; the worker must collect a new sample.
+      if(response.ok && response.code==='PULSE_REQUIRED'){requestPulse();return;}
+      return serial(async()=>{
       if(port!==connection)return;
       try {
         if(response.ok && response.code==='UNINSTALLED'){
@@ -28,21 +64,31 @@ function connect(){
           await clearGrants();plan={groups:[],required:false};applied='';await chrome.management.uninstallSelf({showConfirmDialog:false});return;
         }
         if(!response.ok || !response.browserPlan)throw new Error(response.message || '后台没有返回计划');
+        focusStatus=response.focus??null;
+        studyCheckKey=response.studyCheckKey??null;
+        studyReview=response.studyReview??null;
         const next=response.browserPlan;
-        if(next.fingerprint!==applied || Date.now()-lastReadback>5000){
-          const expected=await checkedRules(next),before=await chrome.declarativeNetRequest.getDynamicRules();if(port!==connection)return;
-          if(next.fingerprint!==applied)await clearGrants();
+        const changed=next.fingerprint!==applied;
+        if(changed || Date.now()-lastReadback>5000){
+          if(checkedPlan!==next.fingerprint || !cachedRules){cachedRules=await checkedRules(next);checkedPlan=next.fingerprint;}
+          const expected=cachedRules,before=await chrome.declarativeNetRequest.getDynamicRules();if(port!==connection)return;
+          if(changed)await clearGrants();
           if(normalized(before)!==normalized(expected))await chrome.declarativeNetRequest.updateDynamicRules({removeRuleIds:before.map(r=>r.id),addRules:expected});
           const actual=await chrome.declarativeNetRequest.getDynamicRules();
           if(normalized(actual)!==normalized(expected))throw new Error('声明式封锁规则读回不一致');
-          plan=next;await blockExistingTabs();applied=next.fingerprint;lastReadback=Date.now();
+          if(port!==connection)return;
+          plan=next;applied=next.fingerprint;lastReadback=Date.now();
+          if(changed){urgent=true;retryUntil=performance.now()+2000;void blockExistingTabs().catch(console.error);}
         }
         await chrome.action.setBadgeText({text:next.required?'保护':''});
         await recovery.recover(response.browserNetwork,plan,applied,chrome.tabs);
-      }catch(e){applied='';await chrome.action.setBadgeText({text:'!'});console.error(e);}
+        if(continuation && response.focusContinued?.pauseUntilUtc===continuation.request.pauseUntilUtc)
+          finishContinuation(response.focusContinued.accepted===true);
+        if(response.browserNetwork?.restricted && performance.now()<retryUntil && !retryTimer){retryTimer=setTimeout(()=>{retryTimer=null;requestPulse();},150);}
+      }catch(e){if(applied)urgent=true;applied='';await chrome.action.setBadgeText({text:'!'});console.error(e);}
       finally{if(port===connection){pending=false;if(urgent)queueMicrotask(()=>void pulse());}}
-    }));
-    connection.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(port!==connection)return;port=null;pending=false;setTimeout(connect,1000);});
+    });});
+    connection.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(port!==connection)return;port=null;pending=false;focusStatus=null;studyCheckKey=null;studyReview=null;setTimeout(connect,1000);});
     pulse();
   }catch(e){port=null;pending=false;setTimeout(connect,1000);}
 }
@@ -54,35 +100,147 @@ async function pulse(){
     const window=await chrome.windows.getLastFocused();
     const tabs=await chrome.tabs.query({active:true,lastFocusedWindow:true});
     const idle=await chrome.idle.queryState(60);
-    let domain=null,url=null;try {const u=new URL(tabs[0]?.url || '');if(['http:','https:'].includes(u.protocol) && !u.username && !u.password && u.href.length<=8192){domain=u.hostname;u.hash='';url=u.href;}}catch{}
-    if(port!==connection)return;connection.postMessage({browser:'Edge',profileId,appliedPlan:applied,focused:!!window.focused,idle:idle!=='active',domain,url,patternVersion:1,blockedDomain:attemptedDomain});attemptedDomain=null;
+    let domain=null,url=null,studyNavigation=null;
+    try {
+      const u=new URL(tabs[0]?.url || '');
+      if(['http:','https:'].includes(u.protocol) && !u.username && !u.password && u.href.length<=8192){domain=u.hostname;u.hash='';url=u.href;}
+      else if(focusStatus && u.href.split('#')[0]===chrome.runtime.getURL('gate.html')){
+        const target=new URL(u.hash.slice(1));
+        if(studyKey(target.href))studyNavigation=target.origin+target.pathname;
+      }
+    }catch{}
+    const activeTabId=Number.isInteger(tabs[0]?.id)?tabs[0].id:null;
+    let video=null;
+    if(focusStatus && window.focused && activeTabId!==null && (domain==='bilibili.com' || domain?.endsWith('.bilibili.com'))){
+      try{
+        const snapshot=await chrome.tabs.sendMessage(activeTabId,{type:'aict-focus-snapshot',
+          suppressPreview:focusStatus.mode==='Intervene',endsUtc:focusStatus.endsUtc},{frameId:0});
+        if(snapshot?.key){
+          video={tabId:activeTabId,key:snapshot.key,title:snapshot.title,description:snapshot.description,tags:snapshot.tags,playing:snapshot.playing===true};
+          if(snapshot.key===studyKey(url) && (await recordedReviews()).some(row=>row.key===snapshot.key && row.label==='Mixed'))
+            video.markedMixed=true;
+        }
+      }catch{}
+    }
+    if(port!==connection)return;
+    const expectedGate=continuation&&chrome.runtime.getURL('gate.html')+'#'+continuation.request.url;
+    const resume=continuation?.tabId===activeTabId && window.focused && tabs[0]?.url===expectedGate?continuation.request:null;
+    connection.postMessage({browser:'Edge',profileId,appliedPlan:applied,focused:!!window.focused,idle:idle!=='active',
+      domain,url,activeTabId,video,focusVersion:7,patternVersion:1,transportVersion:1,blockedDomain:attemptedDomain,
+      ...(resume?{continueFocus:resume}:{}),
+      ...(studyNavigation?{studyNavigation}:{})});
+    attemptedDomain=null;
   }catch(e){if(port===connection)pending=false;}
 }
 async function protect(tab){
-  try {const u=new URL(tab.url || '');if(['http:','https:'].includes(u.protocol) && denies(plan,u.href)){attemptedDomain=u.hostname;await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL('blocked.html')+'#'+encodeURIComponent(u.href)});}}catch{}
+  try {const u=new URL(tab.url || '');if(!['http:','https:'].includes(u.protocol))return;
+    const visitPlan=planForVisit(u.href,plan);
+    if(denies(visitPlan,u.href)){
+    attemptedDomain=u.hostname;
+    const page=studyKey(u.href)||pauseFor(u.href,visitPlan)?'gate.html#'+u.href:'blocked.html#'+encodeURIComponent(u.href);
+    await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL(page)});
+  }}catch{}
 }
 async function blockExistingTabs(){for(const tab of await chrome.tabs.query({}))await protect(tab);}
-chrome.tabs.onUpdated.addListener((id,change,tab)=>{if(change.url){recovery.navigated(id,change.url);void protect(tab);}});
-chrome.tabs.onRemoved?.addListener(id=>recovery.forget(id));
+chrome.tabs.onUpdated.addListener((id,change,tab)=>{if(change.url){recovery.navigated(id,change.url);void protect(tab);if(focusStatus && tab.active)requestPulse();}});
+chrome.tabs.onRemoved?.addListener(id=>{recovery.forget(id);reviewTabs.delete(id);});
 function requestPulse(){urgent=true;void pulse();}
 chrome.windows.onFocusChanged?.addListener(requestPulse);
 chrome.tabs.onActivated?.addListener(requestPulse);
 chrome.webNavigation?.onErrorOccurred.addListener(e=>{recovery.error(e);requestPulse();});
 chrome.webNavigation?.onCompleted.addListener(e=>{if(e.frameId===0)recovery.forget(e.tabId);});
 chrome.action.onClicked.addListener(()=>chrome.tabs.create({url:chrome.runtime.getURL('blocked.html')}));
+function focusReturn(url){
+  const guard=plan.groups.find(g=>g.id==='4bf12943-7945-4252-88f0-82242cfcd1ce');
+  if(!focusStatus?.returnUrl || !guard || !denies({groups:[guard]},url))return {};
+  try{
+    const task=new URL(focusStatus.returnUrl);
+    if(['https:','http:'].includes(task.protocol) && !task.username && !task.password)return {returnUrl:task.href};
+  }catch{}
+  return {};
+}
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
-  if(message?.type==='block-status' && typeof message.domain==='string' && sender.url?.split('#')[0]===chrome.runtime.getURL('blocked.html')){const known=!!port && !!applied;reply({known,blocked:denies(plan,message.domain),reasons:known?blockingReasons(plan,message.domain):[]});return false;}
+  if(message?.type==='aict-continue-focus'){
+    const prefix=chrome.runtime.getURL('gate.html')+'#';
+    const address=sender.url??'';
+    const url=address.startsWith(prefix)?address.slice(prefix.length):'';
+    if(continuation || !port || !applied || sender.id!==chrome.runtime.id || sender.frameId!==0
+        || !Number.isInteger(sender.tab?.id) || !/^https?:\/\//i.test(url)
+        || typeof message.pauseUntilUtc!=='string' || pauseFor(url)!==message.pauseUntilUtc){
+      reply({accepted:false});return false;
+    }
+    continuation={tabId:sender.tab.id,request:{url,pauseUntilUtc:message.pauseUntilUtc},reply,
+      timer:setTimeout(()=>finishContinuation(false),7000)};
+    requestPulse();
+    return true;
+  }
+  if(message?.type==='aict-video-label'){
+    const address=sender.url??'';
+    if(sender.id!==chrome.runtime.id || sender.frameId!==0 || !labels.includes(message.label)
+        || address.split('#')[0]!==chrome.runtime.getURL('gate.html')){reply({saved:false});return false;}
+    const key=studyKey(address.slice(address.indexOf('#')+1));
+    serial(async()=>{
+      if(!key || key!==message.key || !plan.reviewBilibili)return {saved:false};
+      const shown=reviewTabs.get(sender.tab?.id);
+      if(shown?.key!==key || !shown.report)return {saved:false};
+      const records=await recordedReviews();
+      if(records.some(row=>row.key===key))return {saved:true};
+      const next=[...records,{key,atUtc:new Date().toISOString(),label:message.label,metadata:shown.metadata,
+        predictions:shown.report.predictions,task:focusStatus?.task||null}].slice(-500);
+      await chrome.storage.local.set({[reviewStorageKey]:next});
+      reviewRecords=next;
+      return {saved:true};
+    }).then(reply,()=>reply({saved:false}));
+    return true;
+  }
+  if(message?.type==='block-status' && typeof message.domain==='string' && sender.url?.split('#')[0]===chrome.runtime.getURL('blocked.html')){const known=!!port && !!applied;reply({known,blocked:denies(plan,message.domain),reasons:known?blockingReasons(plan,message.domain):[],...(known?focusReturn(message.domain):{})});return false;}
   if(message?.type!=='gate' || typeof message.url!=='string' || sender.url?.split('#')[0]!==chrome.runtime.getURL('gate.html') || !Number.isInteger(sender.tab?.id))return false;
   serial(async()=>{
     const u=new URL(message.url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>8192)throw Error('网址格式无效');u.hash='';
     if(!port||!applied)return {known:false};
-    if(denies(plan,u.href)){attemptedDomain=u.hostname;return {known:true,blocked:true,reasons:blockingReasons(plan,u.href)};}
-    const key=sender.tab.id+'|'+u.href,existing=grants.get(key);if(existing)return {known:true,blocked:false,url:u.href};
+    const video=studyKey(u.href);
+    const metadata=studyReview?.key===video?studyReview:null;
+    const records=video&&plan.reviewBilibili?await recordedReviews():[];
+    const recordIndex=records.findIndex(row=>row.key===video);
+    const previous=records[recordIndex];
+    if(metadata?.title && previous && previous.metadata?.title!==metadata.title){
+      const next=records.slice();
+      next[recordIndex]={...previous,metadata};
+      try{
+        await chrome.storage.local.set({[reviewStorageKey]:next});
+        reviewRecords=next;
+      }catch{}
+    }
+    const title=videoTitleFor(metadata?.title?metadata:previous?.metadata);
+    if(video&&plan.reviewBilibili){
+      if(!previous){
+        let shown=reviewTabs.get(sender.tab.id);
+        if(shown?.key!==video){
+          shown={key:video,started:Date.now()};
+          reviewTabs.set(sender.tab.id,shown);
+        }
+        if(!shown.report || (!shown.metadata?.title && metadata?.title)){
+          if(!metadata&&Date.now()-shown.started<4000)return {known:true,reviewPending:true,...title};
+          shown.metadata=metadata;
+          shown.report=reviewReport(metadata,records);
+        }
+        return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},...title};
+      }
+    }
+    const visitPlan=planForVisit(u.href,plan);
+    if(denies(visitPlan,u.href)){
+      attemptedDomain=u.hostname;
+      if(video && video===studyCheckKey)return {known:true,checkingStudy:true,blocked:true,...title};
+      return {known:true,blocked:true,reasons:blockingReasons(visitPlan,u.href),pauseUntilUtc:pauseFor(u.href,visitPlan),...focusReturn(u.href),...title};
+    }
+    const searchedMixedApproved=visitPlan!==plan&&denies(plan,u.href);
+    const studyApproved=!!video&&plan.groups.some(g=>g.studyVideos?.includes(video));
+    const key=sender.tab.id+'|'+u.href,existing=grants.get(key);if(existing)return {known:true,blocked:false,url:u.href,studyApproved,searchedMixedApproved};
     const remove=[];if(grants.size>=256){const [k,id]=grants.entries().next().value;grants.delete(k);remove.push(id);}
-    const id=nextGrant++;const rule={id,priority:1000,action:{type:'allow'},condition:{tabIds:[sender.tab.id],regexFilter:'^'+u.href.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$',isUrlFilterCaseSensitive:true,resourceTypes:['main_frame','sub_frame']}};
+    const id=nextGrant++;const rule={id,priority:2000,action:{type:'allow'},condition:{tabIds:[sender.tab.id],regexFilter:'^'+u.href.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$',isUrlFilterCaseSensitive:true,resourceTypes:['main_frame','sub_frame']}};
     await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:remove,addRules:[rule]});
     const readback=await chrome.declarativeNetRequest.getSessionRules();if(!readback.some(r=>normalized([r])===normalized([rule])))throw Error('页面放行规则读回失败');
-    grants.set(key,id);return {known:true,blocked:false,url:u.href};
+    grants.set(key,id);return {known:true,blocked:false,url:u.href,studyApproved,searchedMixedApproved};
   }).then(reply,e=>{applied='';console.error(e);reply({known:false});});return true;
 });
 chrome.alarms.create('bridge-retry',{periodInMinutes:0.5});chrome.alarms.onAlarm.addListener(()=>{connect();void pulse();});

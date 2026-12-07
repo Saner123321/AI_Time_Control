@@ -33,7 +33,7 @@ internal sealed class BrowserProbeWorker:IDisposable {
             using var watchdog=new Timer(_=>Environment.Exit(3),null,1900,Timeout.Infinite);
             if(fixture&&command=="hang")Thread.Sleep(Timeout.Infinite);
             if(fixture&&command=="crash")return 4;
-            string response=fixture?ViewerSelfTest.FixtureJson():PolicyJson.Serialize(ManualBrowserProbe.ReadForeground());
+            string response=fixture?ViewerSelfTest.FixtureJson():PolicyJson.Serialize(UiaBrowserProbe.ReadForeground());
             Console.WriteLine(response);Console.Out.Flush();
         }
         return 0;

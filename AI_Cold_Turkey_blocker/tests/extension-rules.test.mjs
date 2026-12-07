@@ -1,7 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildRules,denies,normalized,matches} from '../browser-extension/beta/rules.js';
+import {buildRules,denies,normalized,matches,studyKey} from '../browser-extension/beta/rules.js';
 const block={mode:'BlockSelected',domains:['example.com'],exceptions:['mail.example.com']};
+test('verified study decisions are case-sensitive, host-bound, and cannot defeat another group',()=>{
+  const key='BV12o8nzfEHF',page='https://www.bilibili.com/video/'+key;
+  const quota={mode:'BlockSelected',domains:['*bilibili*'],exceptions:[],studyVideos:[key]};
+  assert.equal(denies({groups:[quota]},page+'?spm_id_from=favlist'),false);
+  assert.equal(denies({groups:[quota]},page.replace('o8n','O8n')),true);
+  assert.equal(studyKey(page.replace('www.bilibili.com','example.com')),null);
+  assert.equal(denies({groups:[quota,{...quota,studyVideos:[]}]},page),true);
+});
 test('group exceptions never become global allow actions',()=>{const p={groups:[block,{mode:'BlockSelected',domains:['mail.example.com'],exceptions:[]}]};assert.equal(denies(p,'mail.example.com'),true);const r=buildRules(p);assert.ok(r.every(x=>x.action.type==='block'));assert.deepEqual(r[0].condition.excludedRequestDomains,['mail.example.com']);assert.equal(r[1].condition.excludedRequestDomains,undefined);});
 test('allowlists block outside their own allowed domain and include subdomains',()=>{const p={groups:[{mode:'AllowSelected',domains:['school.edu'],exceptions:['work.example.com']}]};assert.equal(denies(p,'learn.school.edu'),false);assert.equal(denies(p,'work.example.com'),false);assert.equal(denies(p,'example.com'),true);const r=buildRules(p)[0];assert.equal(r.condition.requestDomains,undefined);assert.deepEqual(r.condition.excludedRequestDomains,['school.edu','work.example.com']);});
 test('two allowlist groups enforce their intersection',()=>{const p={groups:[{mode:'AllowSelected',domains:['example.com'],exceptions:[]},{mode:'AllowSelected',domains:['work.example.com'],exceptions:[]}]};assert.equal(denies(p,'work.example.com'),false);assert.equal(denies(p,'mail.example.com'),true);});

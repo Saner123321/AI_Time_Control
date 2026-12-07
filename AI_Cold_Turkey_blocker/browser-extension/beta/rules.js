@@ -13,7 +13,19 @@ export function matches(pattern,address) {
   if(pattern.includes('*'))return glob(pattern.includes('://')?pattern:'*://'+pattern,u.href);
   return (host+(u.port?':'+u.port:'')+u.pathname.replace(/\/+$/,'')).toLowerCase()===pattern.toLowerCase();
 }
-export function needsGate(plan) { return plan.groups.some(g=>[...g.domains,...g.exceptions].some(p=>!isDomain(p))); }
+export function studyKey(address) {
+  try {
+    const u=new URL(address);
+    if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.port||
+        !['www.bilibili.com','bilibili.com','m.bilibili.com'].includes(u.hostname))return null;
+    return /^\/video\/(BV[A-Za-z0-9]{10})\/?$/.exec(u.pathname)?.[1]??null;
+  } catch {return null;}
+}
+export function isSearchedVideo(address){
+  return !!studyKey(address) && new URL(address).search.slice(1).split('&')
+    .some(parameter=>parameter.startsWith('spm_id_from=333.337.search-card.'));
+}
+export function needsGate(plan) { return plan.groups.some(g=>g.studyVideos?.length||g.allowSearchedMixed||[...g.domains,...g.exceptions].some(p=>!isDomain(p))); }
 export function buildRules(plan,gateUrl='') {
   const scoped=plan.groups.filter(g=>g.mode==='AllowSelected'||g.mode==='BlockSelected'&&g.domains.length>0);
   if(scoped.length===0)return [];
@@ -39,7 +51,9 @@ export function buildRules(plan,gateUrl='') {
 }
 export function denies(plan, host) {
   const includes = (domains) => domains.some(d => matches(d,host));
-  return plan.groups.some(g => !includes(g.exceptions) && (g.mode === 'AllowSelected' ? !includes(g.domains) : includes(g.domains)));
+  const key=plan.groups.some(g=>g.studyVideos?.length)?studyKey(host):null;
+  return plan.groups.some(g => !(key&&g.studyVideos?.includes(key)) && !includes(g.exceptions) &&
+    (g.mode === 'AllowSelected' ? !includes(g.domains) : includes(g.domains)));
 }
 export function normalized(rules) {
   const action=a=>Object.fromEntries(Object.entries(a).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,v && typeof v==='object'?action(v):v]));
