@@ -1,0 +1,305 @@
+from concurrent.futures import ThreadPoolExecutor
+import base64
+from contextlib import closing
+from pathlib import Path
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+import uuid
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+
+from adapters import anki_card_events, anki_events, current_anki_events, macro_events, todoist_events, aict_events
+from anki_foreground import ForegroundMeter, HOME_GRACE, Sample, SOURCE
+from device_rewards import DeviceRewards, POLICY_CONTEXT, pack_bytes, read_pairing, reward_path
+from ledger import DAY, MINUTE, Event, Ledger, Refusal, iso_ms
+from server import Host, ThreadingHTTPServer, handler
+from windows_bridge import WindowsBridge
+
+
+class RewardTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.path = Path(self.root.name)
+        self.now = iso_ms("2026-12-04T16:00:00+08:00")
+        self.ledger = Ledger(self.path / "wallet.sqlite", clock=lambda: self.now)
+
+    def log(self, name, minutes, *, day=0, source="macrodroid", end=None):
+        return Event(source, name, "focus" if source == "macrodroid" else "review",
+                     self.now - DAY * day if end is None else end, minutes * MINUTE)
+
+    def test_quota_thresholds_and_overlap(self):
+        events = [self.log("outside", 25), self.log("review", 14, source="anki")]
+        self.assertEqual(self.ledger.ingest(events), {"inserted": 2, "earned": 15})
+        self.assertEqual(self.ledger.ingest(events), {"inserted": 0, "earned": 0})
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], 25 * 60)
+        self.assertEqual(self.ledger.ingest([self.log("other", 30, end=self.now - 25 * MINUTE)])["earned"], 10)
+
+    def test_anki_foreground_study_and_editor_time_share_one_reward_threshold(self):
+        meter = ForegroundMeter()
+        start = self.now - 12 * MINUTE
+        for elapsed in range(0, 10 * MINUTE + 1, 1_000):
+            meter.observe(Sample(start + elapsed, elapsed, (13, 42), "study"))
+        meter.flush(self.ledger.ingest)
+        self.ledger.ingest([self.log("answer within foreground time", 1, source="anki", end=start + MINUTE)])
+        account = self.ledger.snapshot()
+        self.assertEqual(account["focus_seconds"], 600)
+        self.assertEqual(account["earned_today"], 5)
+        self.assertEqual(next(row["count"] for row in account["sources"] if row["source"] == SOURCE), 1)
+
+    def test_anki_home_pauses_without_reset_on_alt_tab_and_resumes_in_deck(self):
+        meter = ForegroundMeter()
+        start = self.now - 10 * MINUTE
+
+        def samples(first, duration, mode):
+            for seconds in range(first, first + duration + 1):
+                meter.observe(Sample(start + seconds * 1_000, seconds * 1_000, (13, 42), mode))
+
+        samples(0, 180, "home")
+        self.assertTrue(meter.home_paused)
+        samples(181, 20, "background")
+        samples(202, 20, "home")
+        self.assertTrue(meter.home_paused)
+        meter.flush(self.ledger.ingest)
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], HOME_GRACE // 1_000)
+        samples(223, 30, "study")
+        samples(254, 20, "home")
+        meter.flush(self.ledger.ingest)
+        self.assertFalse(meter.home_paused)
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], HOME_GRACE // 1_000 + 50)
+
+    def test_anki_foreground_filters_background_sleep_and_wall_clock_jumps(self):
+        meter = ForegroundMeter()
+        start = self.now - 5 * MINUTE
+        data = [(0, 0, "waiting"), (1, 1, "study"), (2, 2, "study"), (3, 3, "background"),
+                (4, 4, "study"), (90, 90, "study"), (101, 91, "study"), (102, 92, "study")]
+        for wall, tick, mode in data:
+            meter.observe(Sample(start + wall * 1_000, tick * 1_000, (13, 42), mode))
+        meter.flush(self.ledger.ingest)
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], 2)
+
+    def test_expiry_and_fifo_allocations(self):
+        self.ledger.ingest([self.log("older", 25, day=2), self.log("today", 25)])
+        self.ledger.redeem("curbox", "android-request", 10)
+        self.now += 6 * DAY
+        self.assertEqual(self.ledger.snapshot()["balance"], 15)
+        self.assertEqual(sum(row["minutes"] for row in self.ledger.snapshot()["audit"] if row["kind"] == "expired"), 5)
+
+    def test_spending_custom_strict_boundary(self):
+        self.ledger.ingest([self.log("day1", 240), self.log("day2", 240, day=1)])
+        self.assertEqual(self.ledger.snapshot()["balance"], 120)
+        self.ledger.redeem("windows", "custom", 60)
+        self.now += 60 * MINUTE
+        with self.assertRaises(Refusal): self.ledger.redeem("windows", "minimum-balance", 5)
+        with self.assertRaises(Refusal): self.ledger.redeem("curbox", "android-custom", 15)
+        self.ledger.redeem("windows", "fixed", 10)
+        self.assertEqual(self.ledger.snapshot()["balance"], 50)
+
+    def test_redemption_retry_and_concurrency(self):
+        self.ledger.ingest([self.log("earned", 25)])
+
+        def spend(target):
+            try:
+                return self.ledger.redeem(target, "r0", 10)
+            except Refusal:
+                return None
+
+        with ThreadPoolExecutor(2) as worker:
+            receipts = [row for row in worker.map(spend, ("curbox", "windows")) if row]
+        self.assertEqual(len(receipts), 1)
+        receipt = receipts[0]
+        self.assertEqual(self.ledger.redeem(receipt["target"], "r0", 10)["id"], receipt["id"])
+        self.assertEqual(self.ledger.snapshot()["balance"], 5)
+        self.now += 11 * MINUTE
+        with self.assertRaises(Refusal): self.ledger.redeem(receipt["target"], "r0", 10)
+
+    def test_midnight_split(self):
+        self.now = iso_ms("2026-12-04T00:10:00+08:00")
+        self.assertEqual(self.ledger.ingest([self.log("midnight", 35)])["earned"], 20)
+        snapshot = self.ledger.snapshot()
+        self.assertEqual(snapshot["earned_today"], 5)
+        self.assertEqual(snapshot["focus_seconds"], 600)
+
+    def test_todoist_preplanned_and_manually_verified(self):
+        self.ledger.plan_task("task-x", 12)
+        event = Event("todoist", "a", "completed", self.now, task="task-x")
+        self.assertEqual(self.ledger.ingest([event])["earned"], 0)
+        event_id = self.ledger.snapshot()["tasks"][0]["event_id"]
+        self.now += 1000
+        self.ledger.ingest([Event("todoist", "b", "reopened", self.now, task="task-x")])
+        with self.assertRaises(Refusal): self.ledger.verify_task(event_id)
+        self.now += 1000
+        self.ledger.ingest([Event("todoist", "c", "completed", self.now, task="task-x")])
+        task = self.ledger.snapshot()["tasks"][0]
+        self.assertEqual(self.ledger.verify_task(task["event_id"]), 12)
+        self.assertEqual(self.ledger.verify_task(task["event_id"]), 0)
+
+    def test_read_only_anki_and_windows_observation(self):
+        collection = self.path / "collection.anki2"
+        with closing(sqlite3.connect(collection)) as db:
+            db.execute("CREATE TABLE revlog(id INTEGER PRIMARY KEY, time INTEGER, ease INTEGER, type INTEGER)")
+            db.executemany("INSERT INTO revlog VALUES(?,?,?,?)", [(self.now - 61_000 * n, 60_000, 3, 1) for n in range(25)])
+            db.execute("INSERT INTO revlog VALUES(?,?,?,?)", (self.now - 1, 20000, 0, 4))
+            db.commit()
+        before = collection.read_bytes()
+        result = self.ledger.ingest(anki_events(collection, self.now))
+        self.assertEqual(result, {"inserted": 25, "earned": 15})
+        self.assertEqual(before, collection.read_bytes())
+        usage = [{"kind": "app", "day": "2026-12-04", "zone": "Asia/Shanghai", "target": "private.exe", "knownTicks": 3600 * 10_000_000}]
+        self.assertEqual(self.ledger.ingest(aict_events(usage))["earned"], 0)
+        self.assertNotIn("private.exe", (self.path / "wallet.sqlite").read_bytes().decode(errors="ignore"))
+
+    def test_live_anki_collects_paginated_answers_while_collection_is_locked(self):
+        path = self.path / "Study" / "collection.anki2"
+        path.parent.mkdir()
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("CREATE TABLE revlog(id INTEGER PRIMARY KEY, time INTEGER, ease INTEGER, type INTEGER)")
+            writer.execute("BEGIN EXCLUSIVE")
+
+            def rpc(method, params=None):
+                if method == "profiles.getActive":
+                    return {"name": "Study"}
+                self.assertTrue(params["includeManual"] is False)
+                if params.get("cursor") is None:
+                    return {"items": [{"id": str(self.now - 65_000), "elapsedMs": 70_000,
+                                       "kind": "review", "rating": "good"}], "nextCursor": "page-two"}
+                return {"items": [{"id": str(self.now), "elapsedMs": 15_000, "kind": "learning", "rating": "again"},
+                                  {"id": str(self.now - 3_000), "elapsedMs": 10_000, "kind": "manual", "rating": None}],
+                        "nextCursor": None}
+
+            rows = current_anki_events(path, self.path, self.now, call=rpc)
+            self.assertEqual([(row.at, row.duration) for row in rows], [(self.now - 65_000, 60_000), (self.now, 15_000)])
+            self.assertEqual(self.ledger.ingest(rows)["inserted"], 2)
+            self.assertEqual(self.ledger.ingest(rows)["inserted"], 0)
+
+    def test_created_cards_use_only_ids_and_are_capped_and_deduplicated(self):
+        path = self.path / "Study" / "collection.anki2"
+        path.parent.mkdir()
+        path.touch()
+
+        def rpc(method, params=None):
+            if method == "profiles.getActive":
+                return {"name": "Study"}
+            self.assertEqual(method, "cards.search")
+            self.assertEqual(params["query"], "added:9")
+            return {"ids": [str(self.now - n) for n in range(12)] + [str(self.now - 9 * DAY)], "nextCursor": None}
+
+        rows = anki_card_events(path, self.path, self.now, call=rpc)
+        rows.append(self.log("today review", 25))
+        self.assertEqual(self.ledger.ingest(rows), {"inserted": 13, "earned": 25})
+        self.assertEqual(self.ledger.ingest(rows), {"inserted": 0, "earned": 0})
+        state = self.ledger.snapshot()
+        self.assertEqual(state["focus_seconds"], 25 * 60)
+        self.assertEqual(state["earned_today"], 25)
+        self.assertEqual(sum(row["minutes"] for row in state["audit"] if row["detail"] == "anki_card_created"), 10)
+
+    def test_native_worker_can_read_account_without_http(self):
+        host = Host(self.ledger)
+        self.assertEqual(host.desktop("macro.import", {"text": '{"type":"focus_completed","start":"2026-12-04T12:00:00+08:00","end":"2026-12-04T12:25:00+08:00"}'})["earned"], 15)
+        self.assertEqual(host.desktop("account", {})["balance"], 15)
+
+    def test_reward_sync_merges_evidence_and_shares_authoritative_balance(self):
+        folder = self.path / "paired"
+        folder.mkdir()
+        key = b"p" * 32
+        primary_id, secondary_id = uuid.uuid4(), uuid.uuid4()
+        tablet_ledger = Ledger(self.path / "tablet.sqlite", clock=lambda: self.now)
+        devices = []
+        for device, local, primary in [(primary_id, self.ledger, True), (secondary_id, tablet_ledger, False)]:
+            root = self.path / device.hex
+            root.mkdir()
+            config = root / "pair.json"
+            config.write_text(json.dumps({"folder": str(folder), "pairingKey": base64.b64encode(key).decode(),
+                                          "publishRules": primary}), encoding="utf-8")
+            settings = read_pairing(config)
+            policy_frame = json.dumps({"deviceId": str(device), "websiteRules": [] if primary else None}).encode()
+            (folder / f"{settings.prefix}{device.hex}.bin").write_bytes(pack_bytes(policy_frame, key, POLICY_CONTEXT))
+            devices.append(DeviceRewards(local, root, config, device.hex))
+        primary, secondary = devices
+        host = Host(tablet_ledger, device_rewards=secondary)
+        event = self.log("reading", 10, source="anki")
+        self.ledger.ingest([event])
+        host.ingest([event, Event("anki_cards", "new-on-tablet", "card_created", self.now)])
+        self.assertEqual(tablet_ledger.snapshot()["balance"], 0)
+        secondary.cycle()
+        primary.cycle()
+        secondary.cycle()
+        self.assertEqual(self.ledger.snapshot()["balance"], 6)
+        self.assertEqual(secondary.cached["data"]["balance"], 6)
+        self.assertFalse(host.account()["windows"]["eligible"])
+        self.assertEqual(host.account()["windows"]["mode"], "secondary")
+        with self.assertRaises(Refusal): host.require_authority()
+        primary.cycle()
+        self.assertEqual(self.ledger.snapshot()["balance"], 6)
+        self.assertEqual(primary.status, "平板已确认收到这次余额")
+        encrypted = reward_path(primary.pairing, secondary_id.hex).read_bytes()
+        self.assertNotIn(b"new-on-tablet", encrypted)
+        self.assertNotIn(b"card_created", encrypted)
+
+    def test_macro_strict_pattern_and_existing_exports(self):
+        lines = ["other entry", "focus done 2026-12-04T12:00:00+08:00 2026-12-04T12:25:00+08:00"]
+        self.assertEqual(self.ledger.ingest(macro_events(lines, r"focus done (?P<start>\S+) (?P<end>\S+)"))["earned"], 15)
+        other = json.dumps({"type": "focus_completed", "start": "2026-12-04T12:00:00+08:00", "end": "2026-12-04T12:25:00+08:00"})
+        self.assertEqual(self.ledger.ingest(macro_events([other]))["inserted"], 0)
+        phases = ["start study 2026-12-04T12:00:00+08:00", "end study 2026-12-04T12:25:00+08:00"]
+        pattern = r"(?P<phase>start|end) (?P<session>\w+) (?P<time>\S+)"
+        self.assertEqual(self.ledger.ingest(macro_events(phases, pattern))["inserted"], 0)
+
+    def test_todoist_cursor_own_completions_only(self):
+        def fetch(path, token, params=None):
+            if path == "sync": return {"user": {"id": "self"}}
+            result = {"event_date": "2026-12-04T12:00:00+08:00", "object_type": "item", "object_id": "task", "event_type": "completed"}
+            if not params.get("cursor"):
+                return {"results": [dict(result, id="1", initiator_id="other")], "next_cursor": "next"}
+            return {"results": [dict(result, id="2", initiator_id="self")], "next_cursor": None}
+
+        self.assertEqual(self.ledger.ingest(todoist_events("token", self.now, fetch)), {"inserted": 1, "earned": 0})
+
+    def test_windows_lease_roundtrip_and_scope_binding(self):
+        group = uuid.uuid4()
+        bridge = WindowsBridge(self.path, uuid.uuid4().hex)
+        config = json.loads(bridge.prepare(str(group)).read_bytes())
+        bridge.status = lambda: {**config, "eligible": True}
+        self.ledger.ingest([self.log("earned", 25)])
+        receipt = bridge.redeem(self.ledger, "test", 10)
+        signed = json.loads(bridge.lease_path.read_bytes())
+        import base64
+        bridge.key().public_key().verify(base64.b64decode(signed["signature"]), signed["payload"].encode(),
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
+        self.assertEqual(signed["payload"].split("|")[1:3], [group.hex, receipt["id"]])
+        bridge.lease_path.unlink()
+        bridge.recover(self.ledger)
+        self.assertTrue(bridge.lease_path.exists())
+        self.assertEqual(self.ledger.snapshot()["balance"], 5)
+
+    def test_http_android_scope_and_learning_to_reward(self):
+        http = ThreadingHTTPServer(("127.0.0.1", 0), handler(Host(self.ledger), android_token="fixture"))
+        worker = threading.Thread(target=http.serve_forever)
+        worker.start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(http.shutdown)
+        address = f"http://127.0.0.1:{http.server_port}"
+        self.ledger.ingest([self.log("study", 25)])
+        payload = json.dumps({"condition": "reward10.v1", "request": "curbox-id"}).encode()
+        headers = {"Authorization": "Bearer fixture", "Content-Type": "application/json"}
+        with self.assertRaises(HTTPError) as anonymous:
+            urlopen(address + "/v1/account", timeout=3)
+        self.assertEqual(anonymous.exception.code, 403)
+        request = Request(address + "/v1/curbox/redeem", payload, headers)
+        with urlopen(request, timeout=3) as result:
+            receipt = json.load(result)
+        self.assertEqual(receipt["minutes"], 10)
+        self.assertEqual(self.ledger.snapshot()["balance"], 5)
+        with self.assertRaises(HTTPError):
+            urlopen(Request(address + "/v1/windows/redeem", payload, headers), timeout=3)
+
+
+if __name__ == "__main__":
+    unittest.main()

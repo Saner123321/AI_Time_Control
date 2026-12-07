@@ -18,6 +18,7 @@ namespace Aict.Beta.Desktop;
 
 public partial class MainWindow : Window {
     readonly BetaConnection connection;
+    readonly RewardClient? rewards;
     readonly DispatcherTimer timer=new() {Interval=TimeSpan.FromSeconds(1)};
     readonly SemaphoreSlim calls=new(1,1);
     readonly List<WindowEditor> windows=[];
@@ -35,6 +36,11 @@ public partial class MainWindow : Window {
     sealed record RuleEntry(RuleGroup Rule) {public override string ToString()=>Rule.Name+(Rule.Enabled?"":" · 停用");}
     public MainWindow(BetaConnection connection) {
         this.connection=connection;InitializeComponent();
+        if(connection.Root is {} installation){
+            rewards=new RewardClient(connection.BundleRoot,installation);
+            Application.Current.Exit+=(_,_)=>rewards.Dispose();
+            _=rewards.WarmUp();
+        }
         if(AppearanceController.Instance is { } appearance)
         {
             appearance.Attach(this);
@@ -323,6 +329,12 @@ public partial class MainWindow : Window {
     }
     async void BrowserSetup(object sender,RoutedEventArgs e)=>await ShowBrowserSetup();
     void SoftwareSettings(object sender,RoutedEventArgs e)=>new SettingsWindow(connection){Owner=this}.ShowDialog();
+    void OpenRewards(object sender,RoutedEventArgs e){
+        if(rewards is null){MessageBox.Show(this,"奖励时间可在实际安装中使用。","专注计划");return;}
+        var existing=OwnedWindows.OfType<RewardWindow>().FirstOrDefault();
+        if(existing is not null){existing.Activate();return;}
+        new RewardWindow(connection,rewards){Owner=this}.Show();
+    }
     async void OpenAppearance(object sender, RoutedEventArgs e)
     {
         if (AppearanceController.Instance is not { } appearance) return;

@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="cross-device-v33";public const string Release="0.27.0";}
-public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync}
+public static class ComponentVersion {public const string Revision="cross-device-v33";public const string Release="0.27.1";}
+public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
     public bool IdentityPending {get;init;}
@@ -62,6 +62,8 @@ public sealed record Request {
 }
 public sealed record Response(bool Ok,string Code,string Message,Status? Status=null,string? ExportText=null,WebPlan? BrowserPlan=null,ImmutableArray<ActivityCounter>? Activities=null,BrowserNetworkState? BrowserNetwork=null,ManualViewingPlan? ManualViewingPlan=null) {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RewardBridgeStatus? Reward {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DeviceSyncFrame? Sync {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public FocusStatus? Focus {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyCheckKey {get;init;}
@@ -99,9 +101,9 @@ public sealed record AppPlan(ImmutableArray<ApplicationTarget> Denied,ImmutableA
 }
 public static class Plans {
     public static bool HasWebsiteScope(RuleGroup g)=>g.Enabled && (g.WebsiteMode==TargetMode.AllowSelected || g.WebsiteMode==TargetMode.BlockSelected && !g.WebsiteDomains.IsEmpty);
-    public static WebPlan Web(EngineSnapshot s,bool telemetry) => new(s.Policy.Groups.Where(g=>HasWebsiteScope(g) && !RuleEngine.ActivationReasons(s.Policy,g,s.Usage,s.Clock.Reading,telemetry).IsEmpty).Select(g=>new WebGroup(g.Id,g.WebsiteMode,g.WebsiteDomains.Select(WebsitePattern.Normalize).ToImmutableArray(),g.WebsiteExceptions.Select(WebsitePattern.Normalize).ToImmutableArray(),RuleEngine.ActivationReasons(s.Policy,g,s.Usage,s.Clock.Reading,telemetry),g.Name,BlockExplanations.Describe(s.Policy,g,s.Usage,s.Clock.Reading,telemetry))).ToImmutableArray(),s.Policy.Groups.Any(HasWebsiteScope));
-    public static AppPlan Apps(EngineSnapshot s,bool telemetry) {
-        var active=s.Policy.Groups.Where(g=>g.Enabled && !RuleEngine.ActivationReasons(s.Policy,g,s.Usage,s.Clock.Reading,telemetry).IsEmpty).ToArray();
+    public static WebPlan Web(EngineSnapshot s,bool telemetry,Guid? rewardedGroup=null) => new(s.Policy.Groups.Where(g=>g.Id!=rewardedGroup && HasWebsiteScope(g) && !RuleEngine.ActivationReasons(s.Policy,g,s.Usage,s.Clock.Reading,telemetry).IsEmpty).Select(g=>new WebGroup(g.Id,g.WebsiteMode,g.WebsiteDomains.Select(WebsitePattern.Normalize).ToImmutableArray(),g.WebsiteExceptions.Select(WebsitePattern.Normalize).ToImmutableArray(),RuleEngine.ActivationReasons(s.Policy,g,s.Usage,s.Clock.Reading,telemetry),g.Name,BlockExplanations.Describe(s.Policy,g,s.Usage,s.Clock.Reading,telemetry))).ToImmutableArray(),s.Policy.Groups.Any(HasWebsiteScope));
+    public static AppPlan Apps(EngineSnapshot s,bool telemetry,Guid? rewardedGroup=null) {
+        var active=s.Policy.Groups.Where(g=>g.Id!=rewardedGroup && g.Enabled && !RuleEngine.ActivationReasons(s.Policy,g,s.Usage,s.Clock.Reading,telemetry).IsEmpty).ToArray();
         var deny=active.Where(g=>g.ApplicationMode==TargetMode.BlockSelected).SelectMany(g=>g.ApplicationIds.Where(id=>!g.ApplicationExceptions.Contains(id))).Distinct().Order(StringComparer.Ordinal).Select(id=>s.Applications.Single(a=>a.Id==id)).ToImmutableArray();
         var allow=active.Where(g=>g.ApplicationMode==TargetMode.AllowSelected).Select(g=>new AllowGroup(g.Id.ToString("N"),g.ApplicationIds.Concat(g.ApplicationExceptions).Distinct().Order(StringComparer.Ordinal).Select(id=>s.Applications.Single(a=>a.Id==id)).ToImmutableArray())).OrderBy(g=>g.Id,StringComparer.Ordinal).ToImmutableArray();return new(deny,allow);
     }

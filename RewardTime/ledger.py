@@ -1,0 +1,308 @@
+"""Single-writer reward rules and transactional SQLite ledger (UTC milliseconds)."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import hashlib
+import re
+import sqlite3
+import time
+import uuid
+
+
+MINUTE = 60_000
+DAY = 24 * 60 * MINUTE
+SHANGHAI = timezone(timedelta(hours=8))
+LIFETIME = 7 * DAY
+ANKI_CARD_DAILY_CAP = 10
+SOURCES = {
+    "anki": ("review", "review_log"),
+    "anki_foreground": ("focus", "device_observed"),
+    "anki_cards": ("card_created", "card_record"),
+    "macrodroid": ("focus", "configured_timer"),
+    "todoist": (None, "declared"),
+    "aict": ("usage", "device_observed"),
+}
+
+
+class Refusal(ValueError):
+    pass
+
+
+def now_ms():
+    return time.time_ns() // 1_000_000
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def day_start(ms):
+    offset = 8 * 60 * MINUTE
+    return (ms + offset) // DAY * DAY - offset
+
+
+def iso_ms(value):
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("时间需要附上 UTC 偏移，例如 +08:00")
+    return int(parsed.timestamp() * 1000)
+
+
+@dataclass(frozen=True)
+class Event:
+    source: str
+    external_id: str
+    kind: str
+    at: int
+    duration: int = 0
+    task: str = ""
+
+
+SYNC_SOURCES = frozenset(SOURCES) - {"aict"}
+HASHED_ID = re.compile(r"[0-9a-f]{64}")
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS event (
+    id TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, trust TEXT NOT NULL,
+    at INTEGER NOT NULL, received INTEGER NOT NULL, duration INTEGER NOT NULL, task TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS event_end ON event(at);
+CREATE INDEX IF NOT EXISTS event_task ON event(task, at);
+CREATE TABLE IF NOT EXISTS task_plan (
+    id TEXT PRIMARY KEY, minutes INTEGER NOT NULL, planned INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS credit (
+    id TEXT PRIMARY KEY, day INTEGER NOT NULL, minutes INTEGER NOT NULL,
+    expires INTEGER NOT NULL, remaining INTEGER NOT NULL CHECK(remaining >= 0), reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS redemption (
+    id TEXT PRIMARY KEY, target TEXT NOT NULL, request TEXT NOT NULL, minutes INTEGER NOT NULL,
+    issued INTEGER NOT NULL, until INTEGER NOT NULL, scope TEXT NOT NULL, UNIQUE(target, request)
+);
+CREATE TABLE IF NOT EXISTS allocation (
+    redemption TEXT NOT NULL REFERENCES redemption(id), credit TEXT NOT NULL REFERENCES credit(id),
+    minutes INTEGER NOT NULL, PRIMARY KEY(redemption, credit)
+);
+CREATE TABLE IF NOT EXISTS audit (
+    sequence INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL,
+    ref TEXT NOT NULL, minutes INTEGER NOT NULL, detail TEXT NOT NULL
+);
+PRAGMA user_version=1;
+"""
+
+
+class Ledger:
+    def __init__(self, path, daily_cap=60, clock=now_ms):
+        if type(daily_cap) is not int or not 10 <= daily_cap <= 1440:
+            raise ValueError("每日上限必须为 10–1440 分钟")
+        self.path, self.daily_cap, self.clock = path, daily_cap, clock
+        with self.transaction() as (db, _):
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (0, 1):
+                raise ValueError("此主机版本无法读取该账户数据库")
+            db.executescript(SCHEMA)
+
+    @contextmanager
+    def transaction(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            yield db, self.clock()
+            db.commit()
+        finally:
+            db.close()
+
+    @staticmethod
+    def audit(db, now, kind, ref, minutes=0, detail=""):
+        db.execute("INSERT INTO audit(at,kind,ref,minutes,detail) VALUES(?,?,?,?,?)",
+                   (now, kind, ref, minutes, detail))
+
+    def expire(self, db, now):
+        rows = db.execute("SELECT id,remaining FROM credit WHERE expires<=? AND remaining>0", (now,))
+        for row in rows.fetchall():
+            db.execute("UPDATE credit SET remaining=0 WHERE id=?", (row['id'],))
+            self.audit(db, now, "expired", row["id"], row["remaining"])
+
+    def ingest(self, events, *, award=True):
+        def normalized():
+            for event in events:
+                if not 0 < len(event.external_id) <= 250:
+                    raise ValueError("事件编号超出范围")
+                identifier = digest(f"{event.source}:{event.external_id}")
+                task = digest(f"{event.source}:{event.task}") if event.task else ""
+                yield identifier, event.source, event.kind, event.at, event.duration, task
+
+        return self.ingest_rows(normalized(), award=award)
+
+    def ingest_synced(self, records):
+        def checked():
+            for identifier, source, kind, at, duration, task in records:
+                if source not in SYNC_SOURCES or not HASHED_ID.fullmatch(identifier) or task and not HASHED_ID.fullmatch(task):
+                    raise ValueError("无效的同步奖励记录")
+                yield identifier, source, kind, at, duration, task
+
+        return self.ingest_rows(checked())
+
+    def export_evidence(self):
+        with self.transaction() as (db, now):
+            evidence = db.execute("""
+                SELECT id,source,kind,at,duration,task FROM event
+                WHERE source!='aict' AND at>=? AND at<=? ORDER BY at,id
+                """, (day_start(now) - LIFETIME, now))
+            return [tuple(row) for row in evidence], db.execute("SELECT EXISTS(SELECT 1 FROM redemption)").fetchone()[0] != 0
+
+    def ingest_rows(self, records, *, award=True):
+        with self.transaction() as (db, now):
+            self.expire(db, now)
+            touched_days = set()
+            card_days = set()
+            inserted = 0
+            for identifier, source, kind, at, duration, task in records:
+                expected, trust = SOURCES[source]
+                valid_kinds = {expected} if expected else {"completed", "reopened"}
+                if kind not in valid_kinds:
+                    raise ValueError("未知的事件类型")
+                if type(at) is not int or type(duration) is not int:
+                    raise ValueError("时间单位必须为整数毫秒")
+                maximum = DAY if kind == "usage" else 4 * 60 * MINUTE
+                if not 0 <= duration <= maximum or (kind in {"review", "focus"}) != (duration > 0) and kind != "usage":
+                    raise ValueError("事件持续时间无效")
+                if not day_start(now) - LIFETIME <= at <= now:
+                    continue
+                changed = db.execute("INSERT OR IGNORE INTO event VALUES(?,?,?,?,?,?,?,?)",
+                                     (identifier, source, kind, trust, at, now, duration, task)).rowcount
+                if not changed and kind == "usage":
+                    db.execute("UPDATE event SET duration=?,received=? WHERE id=? AND duration<?",
+                               (duration, now, identifier, duration))
+                if changed and award and kind in {"review", "focus"}:
+                    touched_days.add(day_start(at - duration))
+                    touched_days.add(day_start(at - 1))
+                if changed and award and kind == "card_created":
+                    card_days.add(day_start(at))
+                inserted += changed
+            granted = sum(self.award_focus(db, now, start) for start in sorted(touched_days))
+            granted += sum(self.award_cards(db, now, start) for start in sorted(card_days))
+            return {"inserted": inserted, "earned": granted}
+
+    @staticmethod
+    def active_time(db, start, stop):
+        intervals = db.execute("""
+            SELECT max(at-duration, ?) AS begin,min(at, ?) AS end FROM event
+            WHERE kind IN ('review','focus') AND at>? AND at<=? AND at-duration<? ORDER BY begin,end
+            """, (start, stop, start, stop + 4 * 60 * MINUTE, stop))
+        active = 0
+        covered = start
+        for begin, end in intervals:
+            active += max(0, end - max(begin, covered))
+            covered = max(covered, end)
+        return active
+
+    def award_focus(self, db, now, start):
+        expires = start + DAY + LIFETIME
+        if expires <= now:
+            return 0
+        total = self.active_time(db, start, start + DAY)
+        granted = self.grant(db, now, start, f"focus:{start}:first", 5, "first_10m") if total >= 10 * MINUTE else 0
+        for block in range(total // (25 * MINUTE)):
+            granted += self.grant(db, now, start, f"focus:{start}:{block}", 10, "focus_25m")
+        return granted
+
+    def award_cards(self, db, now, start):
+        if start + DAY + LIFETIME <= now:
+            return 0
+        count = db.execute("SELECT count(*) FROM event WHERE source='anki_cards' AND at>=? AND at<?",
+                           (start, start + DAY)).fetchone()[0]
+        return sum(self.grant(db, now, start, f"anki_cards:{start}:{index}", 1, "anki_card_created")
+                   for index in range(min(count, ANKI_CARD_DAILY_CAP)))
+
+    def grant(self, db, now, start, identifier, minutes, reason):
+        if db.execute("SELECT 1 FROM credit WHERE id=?", (identifier,)).fetchone():
+            return 0
+        earned = db.execute("SELECT coalesce(sum(minutes),0) FROM credit WHERE day=?", (start,)).fetchone()[0]
+        amount = max(0, min(minutes, self.daily_cap - earned))
+        db.execute("INSERT INTO credit VALUES(?,?,?,?,?,?)", (identifier, start, amount, start + DAY + LIFETIME, amount, reason))
+        self.audit(db, now, "earned" if amount else "daily_cap", identifier, amount, reason)
+        return amount
+
+    def plan_task(self, external_id, minutes):
+        if not 0 < len(external_id.strip()) <= 120 or type(minutes) is not int or not 1 <= minutes <= self.daily_cap:
+            raise Refusal("请输入 Todoist 任务 ID 和有效的预设奖励")
+        identifier = digest(f"todoist:{external_id.strip()}")
+        with self.transaction() as (db, now):
+            if not db.execute("INSERT OR IGNORE INTO task_plan VALUES(?,?,?)", (identifier, minutes, now)).rowcount:
+                raise Refusal("该任务已预设")
+            self.audit(db, now, "task_planned", identifier, minutes)
+
+    def verify_task(self, event_id):
+        with self.transaction() as (db, now):
+            event = db.execute("SELECT * FROM event WHERE id=? AND source='todoist' AND kind='completed'", (event_id,)).fetchone()
+            plan = db.execute("SELECT * FROM task_plan WHERE id=?", (event["task"],)).fetchone() if event else None
+            if not plan or event["at"] < plan["planned"] or event["at"] < day_start(now):
+                raise Refusal("需要事先预设，且只能核验当天完成的任务")
+            if db.execute("SELECT 1 FROM event WHERE task=? AND kind='reopened' AND at>=?",
+                          (event['task'], event['at'])).fetchone():
+                raise Refusal("该次完成已被重新打开")
+            return self.grant(db, now, day_start(now), f"important:{event['task']}", plan["minutes"], "manually_verified")
+
+    def redeem(self, target, request, minutes, scope=""):
+        if target not in {"curbox", "windows"} or not isinstance(request, str) or not 0 < len(request) <= 100:
+            raise Refusal("兑换请求无效")
+        if type(minutes) is not int or minutes <= 0 or (target == "curbox" and minutes != 10):
+            raise Refusal("此设备不支持该兑换时长")
+        request = digest(f"{target}:{request}")
+        with self.transaction() as (db, now):
+            self.expire(db, now)
+            receipt = db.execute("SELECT * FROM redemption WHERE target=? AND request=?", (target, request)).fetchone()
+            if receipt is not None:
+                if minutes != receipt["minutes"] or scope != receipt["scope"] or now >= receipt["until"] or (target == "curbox" and now - receipt["issued"] > 15_000):
+                    raise Refusal("原兑换请求已结束，请重新发起")
+                return dict(receipt)
+            if db.execute("SELECT 1 FROM redemption WHERE target=? AND until>?", (target, now)).fetchone():
+                raise Refusal("此设备已有正在生效的兑换")
+            credits = db.execute("SELECT id,remaining FROM credit WHERE remaining>0 ORDER BY expires,id").fetchall()
+            balance = sum(row["remaining"] for row in credits)
+            if minutes != 10 and balance <= 60:
+                raise Refusal("余额超过 60 分钟后可在 Windows 自选时长")
+            if minutes > balance:
+                raise Refusal("奖励余额不足")
+            identifier = uuid.uuid4().hex
+            until = now + minutes * MINUTE
+            db.execute("INSERT INTO redemption VALUES(?,?,?,?,?,?,?)", (identifier, target, request, minutes, now, until, scope))
+            owed = minutes
+            for row in credits:
+                debit = min(owed, row["remaining"])
+                db.execute("UPDATE credit SET remaining=remaining-? WHERE id=?", (debit, row["id"]))
+                db.execute("INSERT INTO allocation VALUES(?,?,?)", (identifier, row["id"], debit))
+                owed -= debit
+                if not owed:
+                    break
+            self.audit(db, now, "redeemed", identifier, minutes, target)
+            return dict(id=identifier, target=target, issued=now, until=until, minutes=minutes, scope=scope)
+
+    def active_windows(self):
+        with self.transaction() as (db, now):
+            receipt = db.execute("SELECT * FROM redemption WHERE target='windows' AND until>?", (now,)).fetchone()
+            return dict(receipt) if receipt else None
+
+    def snapshot(self):
+        with self.transaction() as (db, now):
+            self.expire(db, now)
+            start = day_start(now)
+            credits = db.execute("SELECT coalesce(sum(remaining),0),coalesce(sum(CASE WHEN day=? THEN minutes ELSE 0 END),0) FROM credit", (start,)).fetchone()
+            sources = db.execute("SELECT source,trust,count(*) AS count,sum(duration)/1000 AS logged_seconds FROM event WHERE at>=? GROUP BY source,trust", (start,))
+            tasks = db.execute("""
+                SELECT p.id,p.minutes,e.id AS event_id,e.kind,e.at,
+                    exists(SELECT 1 FROM credit c WHERE c.id='important:'||p.id) AS verified
+                FROM task_plan p LEFT JOIN event e ON e.id=(SELECT id FROM event
+                    WHERE task=p.id AND at>=p.planned ORDER BY at DESC,kind DESC,id LIMIT 1)
+                ORDER BY p.planned DESC LIMIT 50
+                """)
+            return {"balance": credits[0], "earned_today": credits[1], "cap": self.daily_cap,
+                    "day": start,
+                    "expiries": [tuple(row) for row in db.execute("SELECT expires,sum(remaining) FROM credit WHERE remaining>0 GROUP BY expires")],
+                    "focus_seconds": self.active_time(db, start, now) // 1000,
+                    "sources": [dict(row) for row in sources], "tasks": [dict(row) for row in tasks],
+                    "active": [dict(row) for row in db.execute("SELECT id,target,minutes,issued,until FROM redemption WHERE until>?", (now,))],
+                    "audit": [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY sequence DESC LIMIT 40")]}

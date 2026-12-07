@@ -33,6 +33,12 @@ Push-Location -LiteralPath $taskRoot
 try {
     $taskPublishDefines=@(('-p:PathMap='+$taskRoot+'=/_/aict'),'-p:ContinuousIntegrationBuild=true');if($HostTrial){$taskPublishDefines+=('-p:DefineConstants=HOST_TRIAL')}
     foreach($taskProject in @(@{Name='Aict.Beta.Service';Folder='Service'},@{Name='Aict.Beta.Agent';Folder='Agent'},@{Name='Aict.Beta.Desktop';Folder='App'},@{Name='Aict.Beta.Viewer';Folder='Viewer'})) { & (Join-Path $taskSdk.sdk_directory 'dotnet.exe') publish @taskPublishDefines (Join-Path $taskRoot ('src\'+$taskProject.Name+'\'+$taskProject.Name+'.csproj')) --configuration Release --runtime $taskRuntime --artifacts-path (Join-Path $taskBuild 'artifacts') --self-contained true --output (Join-Path $taskPayload $taskProject.Folder);if($LASTEXITCODE -ne 0){throw ('Beta publish failed: '+$taskProject.Name)} }
+    $rewardDist=Join-Path $taskBuild 'reward-dist'
+    $rewardSource=Join-Path (Split-Path -Parent $taskRoot) 'RewardTime\server.py'
+    & py -3 -m PyInstaller --noconfirm --noupx --onedir --name Aict.RewardHost --distpath $rewardDist --workpath (Join-Path $taskBuild 'reward-work') --specpath $taskBuild $rewardSource
+    if($LASTEXITCODE -ne 0){throw 'Reward component build failed. Install RewardTime/requirements-build.txt.'}
+    Copy-Item -LiteralPath (Join-Path $rewardDist 'Aict.RewardHost') -Destination (Join-Path $taskPayload 'App\Rewards') -Recurse
+    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $rewardSource) 'anki_activity_addon.py') -Destination (Join-Path $taskPayload 'App\Rewards')
     foreach($taskName in @('专注计划.exe','管理员恢复工具.exe')) { & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe ('/platform:'+$taskCscPlatform) /optimize+ /r:System.Windows.Forms.dll ('/win32icon:'+(Join-Path $taskRoot 'assets\focus.ico')) ('/out:'+(Join-Path $taskPayload $taskName)) (Join-Path $taskRoot 'lab\BetaEntry.cs');if($LASTEXITCODE -ne 0){throw 'Entry build failed.'} }
     $null=New-Item -ItemType Directory -Path (Join-Path $taskPayload 'scripts') -Force
     $taskInstallText=[IO.File]::ReadAllText((Join-Path $taskRoot 'scripts\Install-Beta.ps1'))

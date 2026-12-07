@@ -10,7 +10,8 @@ try {
     if(args.SequenceEqual(new[]{"--build-info"})){Console.WriteLine(PolicyJson.Serialize(new{hostTrial=BuildMode.HostTrial,trialMinutes=BuildMode.TrialMinutes,revision=Aict.Beta.ComponentVersion.Revision}));return 0;}
     if(args.SequenceEqual(new[]{"--offline-check"})) {if(Marshal.SizeOf<Aict.Beta.Service.Wfp.Filter>()!=200 || Marshal.SizeOf<Aict.Beta.Service.Wfp.Condition>()!=40)throw new InvalidOperationException("WFP ABI mismatch");UserScope.ValidateOffline();Console.WriteLine("WFP x64 layout and ALE user SD type 14 validated using Windows descriptor validation; no filtering engine opened");return 0;}
     if(args.Length==0)return 2;
-    bool installer=args[0] is "--import-v1" or "--request-recovery" or "--check-state" or "--check-reinstall" or "--configure-desktop-startup";Env.Guard(installer);
+    bool installer=args[0] is "--import-v1" or "--request-recovery" or "--check-state" or "--check-reinstall" or "--configure-desktop-startup" or "--configure-rewards";Env.Guard(installer);
+    if(args.Length==3 && args[0]=="--configure-rewards"){RewardConfiguration.Configure(args[1],args[2]);return 0;}
     if(args.SequenceEqual(new[]{"--configure-desktop-startup"})){var startup=new Aict.Startup.LoginStartup(Env.Root);using var store=startup.Open(Env.Config.ProbeSid);bool enabled=startup.Initialize(store);Console.WriteLine(PolicyJson.Serialize(new{configured=true,registered=enabled,userSid=Env.Config.ProbeSid}));return 0;}
     if(args.SequenceEqual(new[]{"--vm-beta"})){ServiceBase.Run(new BetaService());return 0;}
     if(args.SequenceEqual(new[]{"--request-recovery"})){BetaService.RunMaintenance(true);return 0;}

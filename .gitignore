@@ -1,6 +1,7 @@
-# This repository currently contains only the blocker project.
+# Track source projects explicitly. Other workspace data stays local.
 /*
 !/.gitignore
 !/.gitattributes
 !/README.md
 !/AI_Cold_Turkey_blocker/
+!/RewardTime/
