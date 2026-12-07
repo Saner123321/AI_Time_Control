@@ -9,7 +9,7 @@ public sealed class Authority:IDisposable {
     EngineSnapshot state;long revision,lastTick,lastAwake,lastAgent=-100000,lastPersist;readonly long started;AgentSample? agent;bool reportedAgentHealthy;long? lossSince;DateTimeOffset? gapSince;long gapTicks,gapReportAt,lastSlowCommit;
     readonly Dictionary<string,(BrowserSample Sample,long Tick,long AwakeTick)> browsers=[];readonly BrowserReadinessTracker networkReadiness=new();ImmutableArray<BrowserNetworkState> networkStates=[];
     readonly AdaptiveFocus focus=new();
-    readonly RewardWindows? rewardWindows;
+    readonly Func<RewardWindows?> rewardWindows;
     readonly BilibiliStudyCatalog? study;
     ManualViewingSample? manual;long manualPulseAt=-100000,manualProofAt=-100000;ImmutableArray<string> manualUrls=[];bool manualProtected;string manualDiagnostic="";
     string? manualProofClient;
@@ -18,8 +18,8 @@ public sealed class Authority:IDisposable {
     string? storageFault,appFault,verifiedApp,webFault,publishedWeb;ImmutableArray<string> actualDenied=[];int actualAllow;bool firewallClosed,gateConfirmed;
     public Authority(StateRepository repository,IClock clock,IEnumerable<string> essentialIds,Action<string,object>? log=null,Action<ActivityFrame>? recordActivity=null,DateTimeOffset? trialEndsUtc=null,bool restrictApplicationAllowlist=false,IEnumerable<ActivityCounter>? legacyActivity=null,
         Func<string,CancellationToken,Task<BilibiliStudyMetadata?>>? studyLookup=null,CancellationToken studyStop=default,
-        RewardWindows? rewardWindows=null) {
-        this.rewardWindows=rewardWindows;
+        RewardWindows? rewardWindows=null,Func<RewardWindows?>? rewardConfiguration=null) {
+        this.rewardWindows=rewardConfiguration??(()=>rewardWindows);
         if(studyLookup is not null)study=new(studyLookup,studyStop);
         this.trialEndsUtc=trialEndsUtc;this.restrictApplicationAllowlist=restrictApplicationAllowlist;legacyHistory=legacyActivity?.ToArray();
         this.repository=repository;this.clock=clock;essentials=essentialIds.ToHashSet(StringComparer.Ordinal);this.log=log;this.recordActivity=recordActivity;var saved=repository.Read();revision=saved.Revision;state=saved.Snapshot;lastTick=clock.Uptime;lastAwake=clock.AwakeMilliseconds;lastPersist=lastTick;started=lastTick;
@@ -41,7 +41,7 @@ public sealed class Authority:IDisposable {
     }
     public static EngineSnapshot Initial(IClock clock)=>new(){Policy=new(){ChangeDelay=TimeSpan.Zero},Clock=new(clock.UtcNow,true),ServiceAnchor=new(clock.BootId,clock.Uptime,true){AwakeMilliseconds=clock.AwakeMilliseconds}};
     bool AgentHealthy=>clock.Uptime-lastAgent<=3500;
-    RewardBridgeStatus? CurrentReward()=>rewardWindows?.Status(state,AgentHealthy && storageFault is null && !TrialExpired);
+    RewardBridgeStatus? CurrentReward()=>rewardWindows()?.Status(state,AgentHealthy && storageFault is null && !TrialExpired);
     Guid? RewardedGroup()=>CurrentReward() is {ActiveId:not null} reward ? reward.GroupId : null;
     string Token=>PolicyJson.Sha256(PolicyJson.Fingerprint(state.Policy)+"/"+state.Pending?.Id+"/"+PolicyJson.Serialize(state.Applications)+"/"+state.UninstallReady);
     void Validate(PolicyConfiguration p) {

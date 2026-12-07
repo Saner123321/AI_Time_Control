@@ -1,6 +1,6 @@
 # AI_Time_Control
 
-[奖励时间 MVP](RewardTime/README.md) 连接 Anki、MacroDroid 和 Todoist 的学习记录，使用 Curbox 与专注计划兑现奖励。
+[奖励时间](RewardTime/README.md) 在专注计划侧栏查看余额和兑换，支持 Anki 复习及新增卡片、MacroDroid 专注日志和 Todoist 重要任务。
 
 ## 下载与安装
 
@@ -26,6 +26,7 @@
 
 ```powershell
 python .\AI_Cold_Turkey_blocker\scripts\initialize_local_dotnet.py
+py -3 -m pip install -r .\RewardTime\requirements-build.txt
 powershell.exe -NoProfile -File .\AI_Cold_Turkey_blocker\scripts\Test-Core.ps1
 powershell.exe -NoProfile -File .\AI_Cold_Turkey_blocker\scripts\Build-Beta.ps1 -Host -SelfTest
 node --test .\AI_Cold_Turkey_blocker\tests\extension-*.test.mjs

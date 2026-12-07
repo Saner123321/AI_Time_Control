@@ -73,29 +73,34 @@ def anki_events(path: Path, until=None):
 
 
 def live_anki_events(path, profile_root, until, call):
+    earliest = day_start(until) - LIFETIME
+    records = []
+    for row in anki_pages(path, profile_root, call, "reviews.list", "items",
+                          {"afterId": str(earliest), "includeManual": False, "limit": 200}):
+        reviewed_at, elapsed = int(row["id"]), row["elapsedMs"]
+        if (earliest < reviewed_at <= until and elapsed > 0 and row["rating"] is not None
+                and row["kind"] in {"learning", "review", "relearning", "filtered"}):
+            records.append(Event("anki", str(reviewed_at), "review", reviewed_at, min(elapsed, 60_000)))
+    return records
+
+
+def anki_pages(path, profile_root, call, method, field, params):
     if active_anki_profile(profile_root, call) != path:
         raise AnkiConnectError("当前 Anki 配置与奖励来源不同")
-    earliest = day_start(until) - LIFETIME
-    params = {"afterId": str(earliest), "includeManual": False, "limit": 200}
-    records = []
-    seen_cursors = set()
+    entries, seen = [], set()
     while True:
-        page = call("reviews.list", params)
-        for row in page["items"]:
-            reviewed_at, elapsed = int(row["id"]), row["elapsedMs"]
-            if (earliest < reviewed_at <= until and elapsed > 0 and row["rating"] is not None
-                    and row["kind"] in {"learning", "review", "relearning", "filtered"}):
-                records.append(Event("anki", str(reviewed_at), "review", reviewed_at, min(elapsed, 60_000)))
+        page = call(method, params)
+        entries.extend(page[field])
         cursor = page["nextCursor"]
         if cursor is None:
             break
-        if cursor in seen_cursors:
-            raise AnkiConnectError("AnkiConnect 复习记录游标重复")
-        seen_cursors.add(cursor)
-        params["cursor"] = cursor
+        if cursor in seen:
+            raise AnkiConnectError("AnkiConnect 返回了重复游标")
+        seen.add(cursor)
+        params = {**params, "cursor": cursor}
     if active_anki_profile(profile_root, call) != path:
         raise AnkiConnectError("读取期间切换了 Anki 配置")
-    return records
+    return entries
 
 
 def current_anki_events(path, profile_root, until=None, call=anki_rpc):
@@ -106,6 +111,22 @@ def current_anki_events(path, profile_root, until=None, call=anki_rpc):
         except OSError:
             pass
     return list(anki_events(path, until))
+
+
+def anki_card_events(path, profile_root, until=None, call=anki_rpc):
+    until = now_ms() if until is None else until
+    earliest = day_start(until) - LIFETIME
+    ids = None
+    if profile_root and path.parent.parent == profile_root:
+        try:
+            # Anki's own day can start later than midnight. UTC bounds below apply our calendar.
+            ids = anki_pages(path, profile_root, call, "cards.search", "ids", {"query": "added:9", "limit": 200})
+        except OSError:
+            pass
+    if ids is None:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            ids = [row[0] for row in db.execute("SELECT id FROM cards WHERE id>=? AND id<=?", (earliest, until))]
+    return [Event("anki_cards", str(at), "card_created", at) for at in map(int, ids) if earliest <= at <= until]
 
 
 def macro_events(lines, pattern=None):

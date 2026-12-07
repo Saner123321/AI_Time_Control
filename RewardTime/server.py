@@ -1,4 +1,4 @@
-"""Windows reward host. Local administration and scoped Android HTTPS use separate listeners."""
+"""Rewards worker for the native desktop and optional Curbox HTTPS connection."""
 import argparse
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import ssl
+import sys
 import threading
 import time
 import uuid
@@ -20,13 +21,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from adapters import aict_events, current_anki_events, latest_anki_profile, macro_events, todoist_events
+from adapters import aict_events, anki_card_events, current_anki_events, latest_anki_profile, macro_events, todoist_events
 from ledger import Ledger, Refusal
 from windows_bridge import WindowsBridge, atomic_write, pipe_call
 
 
-HERE = Path(__file__).resolve().parent
-LOCAL_PORT = 18765
 ANDROID_PORT = 18443
 
 
@@ -59,12 +58,16 @@ class Host:
         self.stop = threading.Event()
         self.publish_lock = threading.Lock()
 
-    def pump(self, anki, anki_root, token, macro, macro_pattern, interval=60):
+    def pump(self, anki, anki_root, auto_anki, token, macro, macro_pattern, interval=60):
         last_todoist = None
         while not self.stop.is_set():
             sources = {}
-            if anki:
-                sources["Anki"] = lambda: current_anki_events(anki, anki_root)
+            profile = latest_anki_profile(anki_root) if auto_anki and anki_root else anki
+            if profile:
+                sources["Anki"] = lambda: current_anki_events(profile, anki_root)
+                sources["Anki 制卡"] = lambda: anki_card_events(profile, anki_root)
+            elif auto_anki:
+                self.sync["Anki"] = "尚未找到可读取的配置"
             if macro:
                 sources["MacroDroid"] = lambda: macro_events(macro.read_text(encoding="utf-8-sig").splitlines(), macro_pattern)
             if self.bridge:
@@ -87,8 +90,49 @@ class Host:
                     self.sync["Windows 兑换"] = "待确认，下一次同步重试"
             self.stop.wait(interval)
 
+    def account(self):
+        snapshot = self.ledger.snapshot()
+        state = self.bridge.status() if self.bridge else {}
+        snapshot["sync"] = self.sync.copy()
+        snapshot["windows"] = {"supported": bool(state.get("supported")), "group_id": state.get("groupId"),
+                               "eligible": bool(state.get("eligible")), "active": bool(state.get("activeId"))}
+        return snapshot
 
-def handler(host, *, local_port=None, android_token=None):
+    def desktop(self, command, data):
+        if command == "account":
+            return self.account()
+        if command == "windows.prepare" and self.bridge:
+            with self.publish_lock:
+                config = self.bridge.prepare(data["group"])
+                return {"public_key": json.loads(config.read_text())["publicKeyPem"]}
+        if command == "windows.redeem" and self.bridge:
+            with self.publish_lock:
+                return self.bridge.redeem(self.ledger, data["request"], data["minutes"])
+        if command == "tasks.plan":
+            self.ledger.plan_task(data["task"], data["minutes"])
+            return {"ok": True}
+        if command == "tasks.verify":
+            return {"earned": self.ledger.verify_task(data["event"])}
+        if command == "macro.import":
+            return self.ledger.ingest(list(macro_events(data["text"].splitlines(), data.get("pattern") or None)))
+        raise Refusal("该操作尚未配置")
+
+
+def serve_desktop(host):
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+            reply = {"result": host.desktop(request["command"], request.get("data") or {})}
+        except Refusal as error:
+            reply = {"error": str(error)}
+        except Exception as error:
+            reply = {"error": f"操作未确认（{type(error).__name__}），请核对奖励流水"}
+        print(json.dumps(reply, ensure_ascii=False), flush=True)
+
+
+def handler(host, *, android_token):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -101,14 +145,10 @@ def handler(host, *, local_port=None, android_token=None):
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(payload)
 
         def allowed(self):
-            if local_port is not None:
-                authority = f"127.0.0.1:{local_port}"
-                return self.headers.get("Host") == authority and self.headers.get("Origin") in (None, f"http://{authority}")
             supplied = self.headers.get("Authorization", "")
             return supplied.isascii() and hmac.compare_digest(supplied, f"Bearer {android_token}")
 
@@ -118,23 +158,13 @@ def handler(host, *, local_port=None, android_token=None):
                 return
             if self.path == "/v1/account":
                 snapshot = host.ledger.snapshot()
-                if local_port is not None:
-                    snapshot["sync"] = host.sync.copy()
-                    state = host.bridge.status() if host.bridge else {}
-                    snapshot["windows"] = {"eligible": bool(state.get("eligible")), "active": bool(state.get("activeId"))}
-                else:
-                    snapshot = {key: snapshot[key] for key in ("balance", "earned_today", "cap", "focus_seconds")}
+                snapshot = {key: snapshot[key] for key in ("balance", "earned_today", "cap", "focus_seconds")}
                 self.send(snapshot)
                 return
-            files = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/styles.css": ("styles.css", "text/css")}
-            if local_port is not None and self.path in files:
-                filename, media = files[self.path]
-                self.send((HERE / "ui" / filename).read_bytes(), content_type=media + "; charset=utf-8")
-            else:
-                self.send({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
+            self.send({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self):
-            if not self.allowed() or (local_port is not None and self.headers.get("X-Reward-Time") != "local"):
+            if not self.allowed():
                 self.send({"error": "连接未授权"}, HTTPStatus.FORBIDDEN)
                 return
             try:
@@ -143,29 +173,14 @@ def handler(host, *, local_port=None, android_token=None):
                 if not 0 < size <= 1_000_000 or self.headers.get_content_type() != "application/json":
                     raise Refusal("请求大小或格式不正确")
                 data = json.loads(self.rfile.read(size))
-                result = self.action(data)
+                if self.path != "/v1/curbox/redeem" or data.get("condition") != "reward10.v1":
+                    raise Refusal("Curbox 兑换条件无效")
+                result = host.ledger.redeem("curbox", data["request"], 10)
                 self.send(result)
             except (Refusal, KeyError, TypeError, ValueError) as error:
                 self.send({"error": str(error) if isinstance(error, Refusal) else "请求格式不正确"}, HTTPStatus.BAD_REQUEST)
             except Exception as error:
                 self.send({"error": f"操作未确认（{type(error).__name__}），请查看余额和流水"}, HTTPStatus.SERVICE_UNAVAILABLE)
-
-        def action(self, data):
-            if local_port is None:
-                if self.path != "/v1/curbox/redeem" or data.get("condition") != "reward10.v1":
-                    raise Refusal("Curbox 兑换条件无效")
-                return host.ledger.redeem("curbox", data["request"], 10)
-            if self.path == "/v1/windows/redeem" and host.bridge:
-                with host.publish_lock:
-                    return host.bridge.redeem(host.ledger, data["request"], data["minutes"])
-            if self.path == "/v1/tasks/plan":
-                host.ledger.plan_task(data["task"], data["minutes"])
-                return {"ok": True}
-            if self.path == "/v1/tasks/verify":
-                return {"earned": host.ledger.verify_task(data["event"])}
-            if self.path == "/v1/macro/import":
-                return host.ledger.ingest(list(macro_events(data["text"].splitlines(), data.get("pattern"))))
-            raise Refusal("该操作尚未配置")
 
     return Handler
 
@@ -191,7 +206,7 @@ def main():
     parser.add_argument("--macro-pattern")
     parser.add_argument("--run-id")
     parser.add_argument("--cap", type=int, default=60)
-    parser.add_argument("--local-port", type=int, default=LOCAL_PORT)
+    parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--android-bind", help="Windows 在私有网络上的 IPv4 地址")
     parser.add_argument("--android-port", type=int, default=ANDROID_PORT)
     parser.add_argument("--prepare-windows", metavar="GROUP_UUID")
@@ -216,16 +231,11 @@ def main():
             parser.error("请通过 --run-id 指定专注计划的安装 ID")
         print(bridge.prepare(args.prepare_windows))
         return
+    if not args.desktop and not args.android_bind:
+        parser.error("在专注计划窗口打开奖励时间，或使用 --android-bind 为 Curbox 启动配套主机")
     host = Host(Ledger(root / "account.sqlite", args.cap), bridge)
     anki_root = (Path(os.environ["APPDATA"]) / "Anki2").resolve() if "APPDATA" in os.environ else None
     anki = args.anki.resolve() if args.anki else None
-    if args.anki_auto and anki_root:
-        anki = latest_anki_profile(anki_root)
-        if anki:
-            print(f"使用 Anki 配置 {anki.parent.name}", flush=True)
-        else:
-            print("没有找到可读取的 Anki 复习配置", flush=True)
-    local_http = ThreadingHTTPServer(("127.0.0.1", args.local_port), handler(host, local_port=args.local_port))
     remote_http = None
     try:
         if args.android_bind:
@@ -236,16 +246,17 @@ def main():
             remote_http = ThreadingHTTPServer((str(address), args.android_port), handler(host, android_token=token))
             remote_http.socket = tls.wrap_socket(remote_http.socket, server_side=True, do_handshake_on_connect=False)
             threading.Thread(target=remote_http.serve_forever, daemon=True).start()
-            print(f"Android 配对\n地址 {url}\n令牌 {token}\n证书 SHA-256 {fingerprint}", flush=True)
-        sources = (anki, anki_root, os.environ.get("REWARDTIME_TODOIST_TOKEN"), args.macro_log, args.macro_pattern)
+            print(f"Android 配对\n地址 {url}\n令牌 {token}\n证书 SHA-256 {fingerprint}", file=sys.stderr, flush=True)
+        sources = (anki, anki_root, args.anki_auto, os.environ.get("REWARDTIME_TODOIST_TOKEN"), args.macro_log, args.macro_pattern)
         threading.Thread(target=host.pump, args=sources, daemon=True).start()
-        print(f"本机界面 http://127.0.0.1:{args.local_port}", flush=True)
-        local_http.serve_forever()
+        if args.desktop:
+            serve_desktop(host)
+        else:
+            host.stop.wait()
     except KeyboardInterrupt:
         pass
     finally:
         host.stop.set()
-        local_http.server_close()
         if remote_http:
             remote_http.shutdown()
             remote_http.server_close()

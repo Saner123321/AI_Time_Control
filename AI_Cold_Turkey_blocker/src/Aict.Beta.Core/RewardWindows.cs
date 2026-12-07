@@ -5,7 +5,7 @@ using Aict.Core;
 
 namespace Aict.Beta;
 
-public sealed record RewardBridgeConfiguration(Guid GroupId, string LeasePath, string PublicKeyPem);
+public sealed record RewardBridgeConfiguration(Guid GroupId, string LeasePath, string PublicKeyPem, string? RuleFingerprint = null);
 public sealed record RewardBridgeStatus(Guid GroupId, bool Eligible, string? ActiveId, string LeasePath, string PublicKeyPem);
 public sealed record SignedRewardWindow(string Payload, string Signature);
 
@@ -24,12 +24,16 @@ public sealed class RewardWindows
         this.read = read;
     }
 
-    static bool Eligible(EngineSnapshot snapshot, RuleGroup group, bool healthy)
+    public static bool SupportsRule(RuleGroup group) => RuleEngine.HasScopedQuota(group)
+        && group.ApplicationMode != TargetMode.AllowSelected && group.WebsiteMode != TargetMode.AllowSelected;
+
+    public static string Fingerprint(RuleGroup group) => PolicyJson.Sha256(PolicyJson.Serialize(group));
+
+    bool Eligible(EngineSnapshot snapshot, RuleGroup group, bool healthy)
     {
-        if (!healthy || !snapshot.Clock.Trusted || !group.Enabled
-            || group.ApplicationMode == TargetMode.AllowSelected || group.WebsiteMode == TargetMode.AllowSelected)
+        if (!healthy || !snapshot.Clock.Trusted || !SupportsRule(group)
+            || configuration.RuleFingerprint is { } fingerprint && fingerprint != Fingerprint(group))
             return false;
-        if (!RuleEngine.HasScopedQuota(group)) return false;
         var reasons = RuleEngine.ActivationReasons(snapshot.Policy, group, snapshot.Usage, snapshot.Clock.Reading);
         return !reasons.IsEmpty && reasons.All(reason => reason == BlockReason.QuotaExhausted);
     }

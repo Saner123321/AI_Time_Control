@@ -95,6 +95,9 @@ public sealed class RewardWindowsTests
         Assert.IsNull(bridge.Status(Exhausted(clock, rule with { AlwaysBlock = true }), true).ActiveId);
         Assert.IsNull(bridge.Status(Exhausted(clock, rule with { WebsiteMode = TargetMode.AllowSelected }), true).ActiveId);
         Assert.IsNull(bridge.Status(state with { Usage = new() }, true).ActiveId);
+        var pinned = new RewardWindows(new(rule.Id, "windows-lease.json", key.ExportSubjectPublicKeyInfoPem(), RewardWindows.Fingerprint(rule)), () => json);
+        Assert.IsNotNull(pinned.Status(state, true).ActiveId);
+        Assert.IsNull(pinned.Status(Exhausted(clock, rule with { WebsiteDomains = ["another.example"] }), true).ActiveId);
         json = PolicyJson.Serialize(Sign(key, Guid.NewGuid(), clock.UtcNow));
         Assert.IsNull(bridge.Status(state, true).ActiveId);
         json = PolicyJson.Serialize(signed with { Payload = signed.Payload + "0" });

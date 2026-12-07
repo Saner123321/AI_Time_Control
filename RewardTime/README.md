@@ -1,6 +1,6 @@
 # 奖励时间
 
-奖励主机运行在 Windows。手机和电脑共用一份 SQLite 余额。Android 配套应用用官方 AIDL 接入 Curbox，专注计划继续用自己的浏览器扩展和 AppLocker 执行限制。
+在 Windows 的 **专注计划 → 奖励时间** 查看余额和流水，并兑换已绑定的额度规则。桌面启动时会启动随安装包交付的奖励组件。Android 配套应用用官方 AIDL 接入 Curbox，手机和电脑共用 Windows 上的一份 SQLite 余额。
 
 ## 初版规则
 
@@ -9,30 +9,35 @@
 | 基础娱乐额度 | 原来设在 Curbox 和专注计划里的额度继续按原规则计算。图片中的 20 分钟是建议值。 |
 | 每天首次累计 10 分钟有效专注 | 奖励 5 分钟 |
 | 每天每累计 25 分钟有效专注 | 再奖励 10 分钟，和当天首次奖励可叠加 |
+| Anki 新增卡片 | 每张奖励 1 分钟，此项每天最多 10 分钟，并计入每日总上限 |
 | 重要任务 | 先绑定任务和金额，Todoist 报告完成后在界面核验实际成果，每个预设发奖一次 |
 | 兑换 | 通常每次 10 分钟。余额严格超过 60 分钟时，Windows 可一次换取 1 到全部余额的任意整数分钟。 |
 | 上限和有效期 | 每天最多赚 60 分钟，可用 `--cap` 调整。按北京时间计算，当天获得的券在日终后 7 天到期，先花最早到期的券。 |
 
 有效专注来自答题计时和匹配的 MacroDroid 完成区间。并发或交叉来源的同一时段取时间并集。券以整分钟记账，兑换后按连续自然时间开放，到期后由封锁工具接管。Windows 和 Android 每次兑换分别扣款。
 
-## 启动主机和查看余额
+## Windows 使用与构建
 
-Windows 安装 Python 3.11 或更高版本。在仓库根目录运行以下命令。
+1. 打开专注计划侧栏的「奖励时间」。账本、数据来源、流水和附加任务入口都在这个窗口。
+2. 需要 Windows 兑换时，在该窗口显式选择一条已有额度规则，点击「绑定额度规则」并用当前使用专注计划的 Windows 账户完成管理员授权。
+3. 该规则的基础额度用完后，点击「兑换并临时放行」。只有额度耗尽产生的封锁可用该规则的奖励租约放行，硬排程、其他规则、异常时钟和统计缺口继续由原封锁逻辑处理。规则被编辑后需重新授权绑定。
+
+从源码构建时，在仓库根目录运行以下命令。Python 与 PyInstaller 用于构建，桌面安装包包含奖励组件。
 
 ```powershell
-py -3 -m pip install -r .\RewardTime\requirements.txt
-py -3 .\RewardTime\server.py --anki-auto
+py -3 -m pip install -r .\RewardTime\requirements-build.txt
+powershell.exe -NoProfile -File .\AI_Cold_Turkey_blocker\scripts\Build-Beta.ps1 -Host -SourceFixtures
 ```
 
-安装依赖后，也可以用 `Start-Rewards.cmd` 启动。打开 [本机奖励时间界面](http://127.0.0.1:18765)。`--anki-auto` 优先选择当前打开的 Anki 配置，Anki 关闭时选择最近有答题的配置。也可用 `--anki <collection.anki2 的路径>` 显式选择。AnkiDroid 的答题通过现有 Anki 同步到桌面后纳入。数据库和密钥默认位于 `%LOCALAPPDATA%\RewardTime`，可用 `--data` 为测试另建一个账户目录。
+奖励组件使用当前打开的 Anki 配置，Anki 关闭时选择最近有答题的配置。AnkiDroid 的答卡和新增卡通过现有 Anki 同步到桌面后纳入。数据库和密钥位于 `%LOCALAPPDATA%\RewardTime`，已有账户会继续使用。首次启用制卡计分时，仍在奖励有效期内的新卡也会按每日上限计分。
 
 ### 既有数据来源
 
 | 适配器 | 取数和可信度 |
 | --- | --- |
-| Anki / AnkiDroid | 每分钟检查一次。Anki 打开时用本机 AnkiConnect 的 `reviews.list` 读取答题时间和用时，其余时候尝试只读数据库的 `revlog`。过滤手动调度记录，每题最多计 60 秒。答题记录证明发生过操作，学习质量仍需结合实际成果。 |
-| MacroDroid | 在网页粘贴现有日志，或用 `--macro-log <文件> --macro-pattern <表达式>` 每分钟读取。只匹配用户已有宏明确记录的专注开始和结束。计时取决于宏自身的触发和停止条件。 |
-| Todoist | 使用官方 `/api/v1/activities` 读取当前用户的完成及重开事件，支持活动日志中的重复任务。通过环境变量 `REWARDTIME_TODOIST_TOKEN` 提供单独的 API 令牌。勾选只产生自报完成事件，奖励需要预设和核验。 |
+| Anki / AnkiDroid | 每分钟检查一次。Anki 打开时读取本机 AnkiConnect 的 `reviews.list` 和 `cards.search`，Anki 关闭时尝试只读 SQLite 的 `revlog` 和 `cards.id`。每题最多计 60 秒。制卡根据实际生成的卡片 ID 去重，编辑现有卡片不会重复发奖。一条笔记生成多张新卡时按实际张数计，同期导入的卡也适用同一上限。 |
+| MacroDroid | 在原生窗口导入专注日志。只匹配用户已有宏明确记录的专注开始和结束。计时取决于宏自身的触发和停止条件。 |
+| Todoist | 使用官方 `/api/v1/activities` 读取当前用户的完成及重开事件，支持活动日志中的重复任务。可从启动环境的 `REWARDTIME_TODOIST_TOKEN` 提供 API 令牌。勾选只产生自报完成事件，奖励需要预设和核验。 |
 | Windows 专注计划 | 复用正在运行的本地 `GetActivities` 管道，读取已观测的应用和网站活动。应用和网页口径可能重叠，活动仅用于观测与后续规划。 |
 
 MacroDroid 的时间戳用带偏移的 ISO 8601。单行包含完整区间时，用 Python 命名分组 `start` 和 `end`。开始和结束分行时，用 `phase`（值 `start` 或 `end`）和 `time`，存在并行计时时再加 `session`。也可直接导入以下结构的 JSONL，每行一条。
@@ -52,19 +57,9 @@ Curbox 7 的 Provider 请求只带条件 ID 和临时请求 ID。签名、请求
 
 [Curbox 7 AIDL 指南](https://github.com/curbox-app/curbox-android/blob/7/CURBOX_API.md) · [Curbox 7 apitester](https://github.com/curbox-app/curbox-android/tree/7/apitester) · [Todoist 活动接口](https://developer.todoist.com/api/v1/#tag/Activity)
 
-## Windows 封锁适配
+## 封锁与账户边界
 
-`--list-windows` 只读列出正在运行的专注计划安装与有额度的规则。Windows 兑换需要部署包含 `RewardStatus` 的候选服务，并对一个具体规则启用适配。先在独立的专注计划测试安装和无害应用上验证。现有安装继续采用原配置。
-
-```powershell
-powershell.exe -NoProfile -File .\AI_Cold_Turkey_blocker\scripts\Build-Beta.ps1 -Host -SourceFixtures
-py -3 .\RewardTime\server.py --list-windows
-py -3 .\RewardTime\server.py --run-id <测试安装ID> --prepare-windows <测试额度规则UUID>
-```
-
-最后一条命令生成 `reward-bridge.proposed.json`。在测试安装中由管理员将它放到对应 `%ProgramData%\AICT-Beta-<安装ID>`，命名为 `reward-bridge.json`。文件需由 Administrators 或 SYSTEM 持有，并只允许它们写入，权限可参照同目录的 `config.json`。候选服务重新启动后加载该配置。把测试规则的基础额度用完，再从网页兑换。检查应用或网站恢复访问、余额减少，以及到期后的重新拦截。
-
-服务校验 RSA-PSS 签名、规则编号和到期时间。只在采集和时钟正常、封锁原因仅为该规则额度耗尽时接受租约。排程、持续封锁、重叠规则、统计缺口和其他专注模式仍可限制访问。基础额度计数和规则配置继续由原服务管理。关闭适配时，由管理员在测试安装移走 `reward-bridge.json` 后重启测试服务。
+桌面和奖励组件通过进程标准输入输出交换数据。本机的网页入口已移除，主动启用 Android 配对时才监听 HTTPS。Windows 服务校验管理员写入的规则绑定、RSA-PSS 签名与绝对到期时间。余额由当前账户的 SQLite 账本管理，服务只允许绑定的额度规则使用奖励。验证时使用无害目标，先用尽该规则额度，再观察兑换后放行、到期恢复，以及其他规则仍独立执行。
 
 ## 架构和测试
 

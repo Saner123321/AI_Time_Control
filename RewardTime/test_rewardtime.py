@@ -13,7 +13,7 @@ import uuid
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
-from adapters import anki_events, current_anki_events, macro_events, todoist_events, aict_events
+from adapters import anki_card_events, anki_events, current_anki_events, macro_events, todoist_events, aict_events
 from ledger import DAY, MINUTE, Event, Ledger, Refusal, iso_ms
 from server import Host, ThreadingHTTPServer, handler
 from windows_bridge import WindowsBridge
@@ -131,6 +131,32 @@ class RewardTests(unittest.TestCase):
             self.assertEqual([(row.at, row.duration) for row in rows], [(self.now - 65_000, 60_000), (self.now, 15_000)])
             self.assertEqual(self.ledger.ingest(rows)["inserted"], 2)
             self.assertEqual(self.ledger.ingest(rows)["inserted"], 0)
+
+    def test_created_cards_use_only_ids_and_are_capped_and_deduplicated(self):
+        path = self.path / "Study" / "collection.anki2"
+        path.parent.mkdir()
+        path.touch()
+
+        def rpc(method, params=None):
+            if method == "profiles.getActive":
+                return {"name": "Study"}
+            self.assertEqual(method, "cards.search")
+            self.assertEqual(params["query"], "added:9")
+            return {"ids": [str(self.now - n) for n in range(12)] + [str(self.now - 9 * DAY)], "nextCursor": None}
+
+        rows = anki_card_events(path, self.path, self.now, call=rpc)
+        rows.append(self.log("today review", 25))
+        self.assertEqual(self.ledger.ingest(rows), {"inserted": 13, "earned": 25})
+        self.assertEqual(self.ledger.ingest(rows), {"inserted": 0, "earned": 0})
+        state = self.ledger.snapshot()
+        self.assertEqual(state["focus_seconds"], 25 * 60)
+        self.assertEqual(state["earned_today"], 25)
+        self.assertEqual(sum(row["minutes"] for row in state["audit"] if row["detail"] == "anki_card_created"), 10)
+
+    def test_native_worker_can_read_account_without_http(self):
+        host = Host(self.ledger)
+        self.assertEqual(host.desktop("macro.import", {"text": '{"type":"focus_completed","start":"2026-12-04T12:00:00+08:00","end":"2026-12-04T12:25:00+08:00"}'})["earned"], 15)
+        self.assertEqual(host.desktop("account", {})["balance"], 15)
 
     def test_macro_strict_pattern_and_existing_exports(self):
         lines = ["other entry", "focus done 2026-12-04T12:00:00+08:00 2026-12-04T12:25:00+08:00"]

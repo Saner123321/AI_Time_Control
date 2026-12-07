@@ -4,7 +4,6 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import re
 import struct
 import tempfile
 from uuid import UUID
@@ -78,7 +77,8 @@ class WindowsBridge:
         from pywintypes import error as PipeError
 
         try:
-            return pipe_call(self.run_id, "RewardStatus").get("reward") or {}
+            reply = pipe_call(self.run_id, "RewardStatus")
+            return {"supported": True, **(reply.get("reward") or {})} if reply.get("ok") else {}
         except (OSError, PipeError):
             return {}
 

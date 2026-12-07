@@ -12,8 +12,10 @@ MINUTE = 60_000
 DAY = 24 * 60 * MINUTE
 SHANGHAI = timezone(timedelta(hours=8))
 LIFETIME = 7 * DAY
+ANKI_CARD_DAILY_CAP = 10
 SOURCES = {
     "anki": ("review", "review_log"),
+    "anki_cards": ("card_created", "card_record"),
     "macrodroid": ("focus", "configured_timer"),
     "todoist": (None, "declared"),
     "aict": ("usage", "device_observed"),
@@ -121,6 +123,7 @@ class Ledger:
         with self.transaction() as (db, now):
             self.expire(db, now)
             touched_days = set()
+            card_days = set()
             inserted = 0
             for event in events:
                 expected, trust = SOURCES[event.source]
@@ -146,8 +149,11 @@ class Ledger:
                 if changed and event.kind in {"review", "focus"}:
                     touched_days.add(day_start(event.at - event.duration))
                     touched_days.add(day_start(event.at - 1))
+                if changed and event.kind == "card_created":
+                    card_days.add(day_start(event.at))
                 inserted += changed
             granted = sum(self.award_focus(db, now, start) for start in sorted(touched_days))
+            granted += sum(self.award_cards(db, now, start) for start in sorted(card_days))
             return {"inserted": inserted, "earned": granted}
 
     @staticmethod
@@ -172,6 +178,14 @@ class Ledger:
         for block in range(total // (25 * MINUTE)):
             granted += self.grant(db, now, start, f"focus:{start}:{block}", 10, "focus_25m")
         return granted
+
+    def award_cards(self, db, now, start):
+        if start + DAY + LIFETIME <= now:
+            return 0
+        count = db.execute("SELECT count(*) FROM event WHERE source='anki_cards' AND at>=? AND at<?",
+                           (start, start + DAY)).fetchone()[0]
+        return sum(self.grant(db, now, start, f"anki_cards:{start}:{index}", 1, "anki_card_created")
+                   for index in range(min(count, ANKI_CARD_DAILY_CAP)))
 
     def grant(self, db, now, start, identifier, minutes, reason):
         if db.execute("SELECT 1 FROM credit WHERE id=?", (identifier,)).fetchone():

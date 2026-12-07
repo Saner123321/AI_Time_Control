@@ -50,6 +50,9 @@
               <Button AutomationProperties.Name="使用统计" Style="{StaticResource SidebarButton}" Click="Statistics">
                   <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" Style="{StaticResource Symbol}" Margin="0,0,9,0"/><TextBlock Text="使用统计"/></StackPanel>
               </Button>
+              <Button AutomationProperties.Name="奖励时间" Style="{StaticResource SidebarButton}" Click="OpenRewards">
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE823;" Style="{StaticResource Symbol}" Margin="0,0,9,0"/><TextBlock Text="奖励时间"/></StackPanel>
+              </Button>
               <Button AutomationProperties.Name="外观设置" Style="{StaticResource SidebarButton}" Click="OpenAppearance">
                   <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE793;" Style="{StaticResource Symbol}" Margin="0,0,9,0"/><TextBlock Text="外观设置"/></StackPanel>
               </Button>
