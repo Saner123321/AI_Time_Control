@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import base64
 from contextlib import closing
 from pathlib import Path
 import json
@@ -14,6 +15,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from adapters import anki_card_events, anki_events, current_anki_events, macro_events, todoist_events, aict_events
+from anki_foreground import ForegroundMeter, HOME_GRACE, Sample, SOURCE
+from device_rewards import DeviceRewards, POLICY_CONTEXT, pack_bytes, read_pairing, reward_path
 from ledger import DAY, MINUTE, Event, Ledger, Refusal, iso_ms
 from server import Host, ThreadingHTTPServer, handler
 from windows_bridge import WindowsBridge
@@ -37,6 +40,49 @@ class RewardTests(unittest.TestCase):
         self.assertEqual(self.ledger.ingest(events), {"inserted": 0, "earned": 0})
         self.assertEqual(self.ledger.snapshot()["focus_seconds"], 25 * 60)
         self.assertEqual(self.ledger.ingest([self.log("other", 30, end=self.now - 25 * MINUTE)])["earned"], 10)
+
+    def test_anki_foreground_study_and_editor_time_share_one_reward_threshold(self):
+        meter = ForegroundMeter()
+        start = self.now - 12 * MINUTE
+        for elapsed in range(0, 10 * MINUTE + 1, 1_000):
+            meter.observe(Sample(start + elapsed, elapsed, (13, 42), "study"))
+        meter.flush(self.ledger.ingest)
+        self.ledger.ingest([self.log("answer within foreground time", 1, source="anki", end=start + MINUTE)])
+        account = self.ledger.snapshot()
+        self.assertEqual(account["focus_seconds"], 600)
+        self.assertEqual(account["earned_today"], 5)
+        self.assertEqual(next(row["count"] for row in account["sources"] if row["source"] == SOURCE), 1)
+
+    def test_anki_home_pauses_without_reset_on_alt_tab_and_resumes_in_deck(self):
+        meter = ForegroundMeter()
+        start = self.now - 10 * MINUTE
+
+        def samples(first, duration, mode):
+            for seconds in range(first, first + duration + 1):
+                meter.observe(Sample(start + seconds * 1_000, seconds * 1_000, (13, 42), mode))
+
+        samples(0, 180, "home")
+        self.assertTrue(meter.home_paused)
+        samples(181, 20, "background")
+        samples(202, 20, "home")
+        self.assertTrue(meter.home_paused)
+        meter.flush(self.ledger.ingest)
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], HOME_GRACE // 1_000)
+        samples(223, 30, "study")
+        samples(254, 20, "home")
+        meter.flush(self.ledger.ingest)
+        self.assertFalse(meter.home_paused)
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], HOME_GRACE // 1_000 + 50)
+
+    def test_anki_foreground_filters_background_sleep_and_wall_clock_jumps(self):
+        meter = ForegroundMeter()
+        start = self.now - 5 * MINUTE
+        data = [(0, 0, "waiting"), (1, 1, "study"), (2, 2, "study"), (3, 3, "background"),
+                (4, 4, "study"), (90, 90, "study"), (101, 91, "study"), (102, 92, "study")]
+        for wall, tick, mode in data:
+            meter.observe(Sample(start + wall * 1_000, tick * 1_000, (13, 42), mode))
+        meter.flush(self.ledger.ingest)
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], 2)
 
     def test_expiry_and_fifo_allocations(self):
         self.ledger.ingest([self.log("older", 25, day=2), self.log("today", 25)])
@@ -157,6 +203,44 @@ class RewardTests(unittest.TestCase):
         host = Host(self.ledger)
         self.assertEqual(host.desktop("macro.import", {"text": '{"type":"focus_completed","start":"2026-12-04T12:00:00+08:00","end":"2026-12-04T12:25:00+08:00"}'})["earned"], 15)
         self.assertEqual(host.desktop("account", {})["balance"], 15)
+
+    def test_reward_sync_merges_evidence_and_shares_authoritative_balance(self):
+        folder = self.path / "paired"
+        folder.mkdir()
+        key = b"p" * 32
+        primary_id, secondary_id = uuid.uuid4(), uuid.uuid4()
+        tablet_ledger = Ledger(self.path / "tablet.sqlite", clock=lambda: self.now)
+        devices = []
+        for device, local, primary in [(primary_id, self.ledger, True), (secondary_id, tablet_ledger, False)]:
+            root = self.path / device.hex
+            root.mkdir()
+            config = root / "pair.json"
+            config.write_text(json.dumps({"folder": str(folder), "pairingKey": base64.b64encode(key).decode(),
+                                          "publishRules": primary}), encoding="utf-8")
+            settings = read_pairing(config)
+            policy_frame = json.dumps({"deviceId": str(device), "websiteRules": [] if primary else None}).encode()
+            (folder / f"{settings.prefix}{device.hex}.bin").write_bytes(pack_bytes(policy_frame, key, POLICY_CONTEXT))
+            devices.append(DeviceRewards(local, root, config, device.hex))
+        primary, secondary = devices
+        host = Host(tablet_ledger, device_rewards=secondary)
+        event = self.log("reading", 10, source="anki")
+        self.ledger.ingest([event])
+        host.ingest([event, Event("anki_cards", "new-on-tablet", "card_created", self.now)])
+        self.assertEqual(tablet_ledger.snapshot()["balance"], 0)
+        secondary.cycle()
+        primary.cycle()
+        secondary.cycle()
+        self.assertEqual(self.ledger.snapshot()["balance"], 6)
+        self.assertEqual(secondary.cached["data"]["balance"], 6)
+        self.assertFalse(host.account()["windows"]["eligible"])
+        self.assertEqual(host.account()["windows"]["mode"], "secondary")
+        with self.assertRaises(Refusal): host.require_authority()
+        primary.cycle()
+        self.assertEqual(self.ledger.snapshot()["balance"], 6)
+        self.assertEqual(primary.status, "平板已确认收到这次余额")
+        encrypted = reward_path(primary.pairing, secondary_id.hex).read_bytes()
+        self.assertNotIn(b"new-on-tablet", encrypted)
+        self.assertNotIn(b"card_created", encrypted)
 
     def test_macro_strict_pattern_and_existing_exports(self):
         lines = ["other entry", "focus done 2026-12-04T12:00:00+08:00 2026-12-04T12:25:00+08:00"]

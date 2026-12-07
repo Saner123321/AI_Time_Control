@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import re
 import sqlite3
 import time
 import uuid
@@ -15,6 +16,7 @@ LIFETIME = 7 * DAY
 ANKI_CARD_DAILY_CAP = 10
 SOURCES = {
     "anki": ("review", "review_log"),
+    "anki_foreground": ("focus", "device_observed"),
     "anki_cards": ("card_created", "card_record"),
     "macrodroid": ("focus", "configured_timer"),
     "todoist": (None, "declared"),
@@ -54,6 +56,10 @@ class Event:
     at: int
     duration: int = 0
     task: str = ""
+
+
+SYNC_SOURCES = frozenset(SOURCES) - {"aict"}
+HASHED_ID = re.compile(r"[0-9a-f]{64}")
 
 
 SCHEMA = """
@@ -119,38 +125,62 @@ class Ledger:
             db.execute("UPDATE credit SET remaining=0 WHERE id=?", (row['id'],))
             self.audit(db, now, "expired", row["id"], row["remaining"])
 
-    def ingest(self, events):
+    def ingest(self, events, *, award=True):
+        def normalized():
+            for event in events:
+                if not 0 < len(event.external_id) <= 250:
+                    raise ValueError("事件编号超出范围")
+                identifier = digest(f"{event.source}:{event.external_id}")
+                task = digest(f"{event.source}:{event.task}") if event.task else ""
+                yield identifier, event.source, event.kind, event.at, event.duration, task
+
+        return self.ingest_rows(normalized(), award=award)
+
+    def ingest_synced(self, records):
+        def checked():
+            for identifier, source, kind, at, duration, task in records:
+                if source not in SYNC_SOURCES or not HASHED_ID.fullmatch(identifier) or task and not HASHED_ID.fullmatch(task):
+                    raise ValueError("无效的同步奖励记录")
+                yield identifier, source, kind, at, duration, task
+
+        return self.ingest_rows(checked())
+
+    def export_evidence(self):
+        with self.transaction() as (db, now):
+            evidence = db.execute("""
+                SELECT id,source,kind,at,duration,task FROM event
+                WHERE source!='aict' AND at>=? AND at<=? ORDER BY at,id
+                """, (day_start(now) - LIFETIME, now))
+            return [tuple(row) for row in evidence], db.execute("SELECT EXISTS(SELECT 1 FROM redemption)").fetchone()[0] != 0
+
+    def ingest_rows(self, records, *, award=True):
         with self.transaction() as (db, now):
             self.expire(db, now)
             touched_days = set()
             card_days = set()
             inserted = 0
-            for event in events:
-                expected, trust = SOURCES[event.source]
+            for identifier, source, kind, at, duration, task in records:
+                expected, trust = SOURCES[source]
                 valid_kinds = {expected} if expected else {"completed", "reopened"}
-                if event.kind not in valid_kinds:
+                if kind not in valid_kinds:
                     raise ValueError("未知的事件类型")
-                maximum = DAY if event.kind == "usage" else 4 * 60 * MINUTE
-                if not 0 < len(event.external_id) <= 250 or not 0 <= event.duration <= maximum:
-                    raise ValueError("事件编号或持续时间超出范围")
-                if event.kind in {"review", "focus"} and not event.duration:
-                    raise ValueError("专注记录需要有效持续时间")
-                if type(event.at) is not int or type(event.duration) is not int:
+                if type(at) is not int or type(duration) is not int:
                     raise ValueError("时间单位必须为整数毫秒")
-                if not day_start(now) - LIFETIME <= event.at <= now:
+                maximum = DAY if kind == "usage" else 4 * 60 * MINUTE
+                if not 0 <= duration <= maximum or (kind in {"review", "focus"}) != (duration > 0) and kind != "usage":
+                    raise ValueError("事件持续时间无效")
+                if not day_start(now) - LIFETIME <= at <= now:
                     continue
-                identifier = digest(f"{event.source}:{event.external_id}")
-                task = digest(f"{event.source}:{event.task}") if event.task else ""
                 changed = db.execute("INSERT OR IGNORE INTO event VALUES(?,?,?,?,?,?,?,?)",
-                                     (identifier, event.source, event.kind, trust, event.at, now, event.duration, task)).rowcount
-                if not changed and event.kind == "usage":
+                                     (identifier, source, kind, trust, at, now, duration, task)).rowcount
+                if not changed and kind == "usage":
                     db.execute("UPDATE event SET duration=?,received=? WHERE id=? AND duration<?",
-                               (event.duration, now, identifier, event.duration))
-                if changed and event.kind in {"review", "focus"}:
-                    touched_days.add(day_start(event.at - event.duration))
-                    touched_days.add(day_start(event.at - 1))
-                if changed and event.kind == "card_created":
-                    card_days.add(day_start(event.at))
+                               (duration, now, identifier, duration))
+                if changed and award and kind in {"review", "focus"}:
+                    touched_days.add(day_start(at - duration))
+                    touched_days.add(day_start(at - 1))
+                if changed and award and kind == "card_created":
+                    card_days.add(day_start(at))
                 inserted += changed
             granted = sum(self.award_focus(db, now, start) for start in sorted(touched_days))
             granted += sum(self.award_cards(db, now, start) for start in sorted(card_days))
@@ -270,6 +300,8 @@ class Ledger:
                 ORDER BY p.planned DESC LIMIT 50
                 """)
             return {"balance": credits[0], "earned_today": credits[1], "cap": self.daily_cap,
+                    "day": start,
+                    "expiries": [tuple(row) for row in db.execute("SELECT expires,sum(remaining) FROM credit WHERE remaining>0 GROUP BY expires")],
                     "focus_seconds": self.active_time(db, start, now) // 1000,
                     "sources": [dict(row) for row in sources], "tasks": [dict(row) for row in tasks],
                     "active": [dict(row) for row in db.execute("SELECT id,target,minutes,issued,until FROM redemption WHERE until>?", (now,))],

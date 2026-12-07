@@ -52,7 +52,7 @@ internal sealed class RewardWindow : Window
         redeem.IsEnabled = false;
         Action(exchange, "刷新", Refresh);
         message = Ui.Text(panel, "");
-        Ui.Text(panel, "复习每日累计 10 分钟奖 5 分钟，每满 25 分钟再奖 10 分钟。每新增 1 张卡奖 1 分钟，制卡每天最多 10 分钟。总奖励每天最多 60 分钟。");
+        Ui.Text(panel, "有效专注每日累计 10 分钟奖 5 分钟，每满 25 分钟再奖 10 分钟。每新增 1 张卡奖 1 分钟，制卡每天最多 10 分钟。总奖励每天最多 60 分钟。");
         Ui.Text(panel, "奖励流水");
         panel.Children.Add(audit);
 
@@ -137,14 +137,17 @@ internal sealed class RewardWindow : Window
         bool pending = redemption.ValueKind != JsonValueKind.Undefined;
         bool supported = windows.GetProperty("supported").GetBoolean();
         bool ready = windows.GetProperty("eligible").GetBoolean();
+        string? mode = windows.TryGetProperty("mode", out var syncMode) ? syncMode.GetString() : null;
         var id = windows.GetProperty("group_id").GetString();
         string? group = options.FirstOrDefault(rule => string.Equals(rule.Id.ToString(), id, StringComparison.OrdinalIgnoreCase))?.Name;
-        availability.Text = pending
+        availability.Text = mode == "secondary" ? "本机是平板端，显示同步余额。兑换由主设备处理。"
+            : mode == "unavailable" ? "奖励同步暂不可用，兑换已暂停。"
+            : pending
             ? $"{(windows.GetProperty("active").GetBoolean() ? "专注计划已接受奖励租约" : "等待专注计划确认奖励租约")}，到期 {ChinaTime(redemption.GetProperty("until").GetInt64())}"
             : !supported ? "专注计划后台需要更新，学习奖励继续入账。"
             : id is null ? "先绑定一条已有的额度规则，再在其基础额度用完后兑换。"
             : ready ? $"{group ?? "已绑定规则"}的额度已用完，可以兑换。" : $"{group ?? "已绑定规则"}当前没有可兑换的额度封锁。";
-        bind.IsEnabled = supported && options.Length != 0 && !pending;
+        bind.IsEnabled = supported && (mode is not ("secondary" or "unavailable")) && options.Length != 0 && !pending;
         redeem.IsEnabled = ready && !pending && balance >= 10;
         minutes.IsReadOnly = balance <= 60;
         if (minutes.IsReadOnly) minutes.Text = "10";

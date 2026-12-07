@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from adapters import aict_events, anki_card_events, current_anki_events, latest_anki_profile, macro_events, todoist_events
+from anki_foreground import collect_foreground
+from device_rewards import DeviceRewards
 from ledger import Ledger, Refusal
 from windows_bridge import WindowsBridge, atomic_write, pipe_call
 
@@ -52,11 +54,19 @@ def paired_endpoint(root, address, port):
 
 
 class Host:
-    def __init__(self, ledger, bridge=None):
+    def __init__(self, ledger, bridge=None, device_rewards=None):
         self.ledger, self.bridge = ledger, bridge
+        self.device_rewards = device_rewards
         self.sync = {}
         self.stop = threading.Event()
         self.publish_lock = threading.Lock()
+
+    def ingest(self, events):
+        return self.ledger.ingest(events, award=not self.device_rewards or self.device_rewards.authoritative)
+
+    def require_authority(self):
+        if self.device_rewards:
+            self.device_rewards.require_authority()
 
     def pump(self, anki, anki_root, auto_anki, token, macro, macro_pattern, interval=60):
         last_todoist = None
@@ -78,11 +88,11 @@ class Host:
                 last_todoist = now
             for name, fetch in sources.items():
                 try:
-                    result = self.ledger.ingest(list(fetch()))
+                    result = self.ingest(list(fetch()))
                     self.sync[name] = f'已同步（新增 {result["inserted"]} 条）'
                 except Exception as error:
                     self.sync[name] = f"同步失败（{type(error).__name__}）"
-            if self.bridge:
+            if self.bridge and (not self.device_rewards or self.device_rewards.authoritative):
                 try:
                     with self.publish_lock:
                         self.bridge.recover(self.ledger)
@@ -92,29 +102,43 @@ class Host:
 
     def account(self):
         snapshot = self.ledger.snapshot()
+        device = self.device_rewards
+        if device and not device.authoritative:
+            if shared := device.shared_account():
+                snapshot = shared
+            else:
+                snapshot.update(balance=0, earned_today=0, tasks=[], active=[], audit=[])
         state = self.bridge.status() if self.bridge else {}
         snapshot["sync"] = self.sync.copy()
-        snapshot["windows"] = {"supported": bool(state.get("supported")), "group_id": state.get("groupId"),
-                               "eligible": bool(state.get("eligible")), "active": bool(state.get("activeId"))}
+        mode = device.mode if device else "standalone"
+        if device and mode != "standalone":
+            snapshot["sync"]["奖励同步"] = device.status
+        snapshot["windows"] = {"supported": bool(state.get("supported")), "group_id": state.get("groupId"), "mode": mode,
+                               "eligible": bool(state.get("eligible")) and (not device or device.authoritative),
+                               "active": bool(state.get("activeId"))}
         return snapshot
 
     def desktop(self, command, data):
         if command == "account":
             return self.account()
         if command == "windows.prepare" and self.bridge:
+            self.require_authority()
             with self.publish_lock:
                 config = self.bridge.prepare(data["group"])
                 return {"public_key": json.loads(config.read_text())["publicKeyPem"]}
         if command == "windows.redeem" and self.bridge:
+            self.require_authority()
             with self.publish_lock:
                 return self.bridge.redeem(self.ledger, data["request"], data["minutes"])
         if command == "tasks.plan":
+            self.require_authority()
             self.ledger.plan_task(data["task"], data["minutes"])
             return {"ok": True}
         if command == "tasks.verify":
+            self.require_authority()
             return {"earned": self.ledger.verify_task(data["event"])}
         if command == "macro.import":
-            return self.ledger.ingest(list(macro_events(data["text"].splitlines(), data.get("pattern") or None)))
+            return self.ingest(list(macro_events(data["text"].splitlines(), data.get("pattern") or None)))
         raise Refusal("该操作尚未配置")
 
 
@@ -157,7 +181,7 @@ def handler(host, *, android_token):
                 self.send({"error": "连接未授权"}, HTTPStatus.FORBIDDEN)
                 return
             if self.path == "/v1/account":
-                snapshot = host.ledger.snapshot()
+                snapshot = host.account()
                 snapshot = {key: snapshot[key] for key in ("balance", "earned_today", "cap", "focus_seconds")}
                 self.send(snapshot)
                 return
@@ -175,6 +199,7 @@ def handler(host, *, android_token):
                 data = json.loads(self.rfile.read(size))
                 if self.path != "/v1/curbox/redeem" or data.get("condition") != "reward10.v1":
                     raise Refusal("Curbox 兑换条件无效")
+                host.require_authority()
                 result = host.ledger.redeem("curbox", data["request"], 10)
                 self.send(result)
             except (Refusal, KeyError, TypeError, ValueError) as error:
@@ -233,10 +258,14 @@ def main():
         return
     if not args.desktop and not args.android_bind:
         parser.error("在专注计划窗口打开奖励时间，或使用 --android-bind 为 Curbox 启动配套主机")
-    host = Host(Ledger(root / "account.sqlite", args.cap), bridge)
+    ledger = Ledger(root / "account.sqlite", args.cap)
+    native_data = root == (local / "RewardTime").resolve()
+    device_rewards = DeviceRewards(ledger, root, local / "AICT" / f"device-sync-{run_id}.json", run_id) if bridge and native_data else None
+    host = Host(ledger, bridge, device_rewards)
     anki_root = (Path(os.environ["APPDATA"]) / "Anki2").resolve() if "APPDATA" in os.environ else None
     anki = args.anki.resolve() if args.anki else None
     remote_http = None
+    foreground = None
     try:
         if args.android_bind:
             address = ipaddress.IPv4Address(args.android_bind)
@@ -249,6 +278,11 @@ def main():
             print(f"Android 配对\n地址 {url}\n令牌 {token}\n证书 SHA-256 {fingerprint}", file=sys.stderr, flush=True)
         sources = (anki, anki_root, args.anki_auto, os.environ.get("REWARDTIME_TODOIST_TOKEN"), args.macro_log, args.macro_pattern)
         threading.Thread(target=host.pump, args=sources, daemon=True).start()
+        if args.desktop and device_rewards:
+            threading.Thread(target=device_rewards.run, args=(host.stop,), daemon=True).start()
+        if os.name == "nt" and args.desktop and args.anki_auto and anki_root and native_data:
+            foreground = threading.Thread(target=collect_foreground, args=(host, anki_root, root / "anki-window-state.json"), daemon=True)
+            foreground.start()
         if args.desktop:
             serve_desktop(host)
         else:
@@ -257,6 +291,8 @@ def main():
         pass
     finally:
         host.stop.set()
+        if foreground:
+            foreground.join(timeout=2)
         if remote_http:
             remote_http.shutdown()
             remote_http.server_close()
