@@ -3,6 +3,31 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Aict.Core.Tests;
 [TestClass] public class BrowserReadinessTests {
     static BrowserProof P(long tick,bool focus=true,string hash="plan")=>new("profile",hash,focus,tick);
+    [TestMethod] public void DownloadsFlyoutKeepsAdmissionWithFreshProofOfTheSameWindow(){
+        var window=new BrowserWindowProof();
+        var tracker=new BrowserReadinessTracker();
+        Assert.IsTrue(window.Observe("profile",1,true));
+        tracker.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge");
+        for(long now=1000;now<=60000;now+=1000){
+            var decision=tracker.Evaluate("Edge",true,"plan",[P(now,window.Observe("profile",1,false))],now,true,"Edge");
+            Assert.IsTrue(decision.Ready);
+            Assert.IsFalse(decision.InGrace);
+        }
+        var failed=P(61000,window.Observe("profile",1,false),"");
+        Assert.IsFalse(tracker.Evaluate("Edge",true,"plan",[failed],61000,true,"Edge").Ready);
+    }
+    [TestMethod] public void WindowProofDoesNotTransferToAnotherWindowOrProfile(){
+        var window=new BrowserWindowProof();
+        Assert.IsFalse(window.Observe("profile",1,false));
+        Assert.IsTrue(window.Observe("profile",1,true));
+        Assert.IsFalse(window.Observe("profile",2,false));
+        Assert.IsFalse(window.Observe("profile",1,false));
+        Assert.IsTrue(window.Observe("profile",1,true));
+        Assert.IsFalse(window.Observe("other",1,false));
+        Assert.IsTrue(window.Observe("profile",1,true));
+        Assert.IsFalse(window.Observe("profile",0,true));
+        Assert.IsFalse(window.Observe("profile",1,false));
+    }
     [TestMethod] public void FocusTransitionDoesNotImmediatelyDisconnectAConfirmedBrowser(){
         var t=new BrowserReadinessTracker();Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge").Ready);
         Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(1000,false)],1000,true,"Edge").Ready);

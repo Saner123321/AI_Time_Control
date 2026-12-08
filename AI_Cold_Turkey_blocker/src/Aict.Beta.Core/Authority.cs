@@ -252,7 +252,7 @@ public sealed class Authority:IDisposable {
             Advance();var reward=CurrentReward();var web=EffectiveWeb(reward);var healthy=new Dictionary<string,bool>();var ready=new Dictionary<string,bool>();var reasons=new Dictionary<string,string>();
             foreach(string name in new[]{"Edge","Chrome"}){
                 healthy[name]=browsers.Values.Any(v=>v.Sample.Browser==name && clock.Uptime-v.Tick<=3500 && v.Sample.AppliedPlan==web.Fingerprint && (!AgentHealthy?v.Sample.Focused:agent?.ForegroundBrowser!=name || v.Sample.Focused));
-                var decision=networkReadiness.Evaluate(name,web.Required,web.Fingerprint,browsers.Values.Where(v=>v.Sample.Browser==name).Select(v=>new BrowserProof(v.Sample.ProfileId,v.Sample.AppliedPlan,v.Sample.Focused,v.AwakeTick)),clock.AwakeMilliseconds,AgentHealthy,agent?.ForegroundBrowser);
+                var decision=networkReadiness.Evaluate(name,web.Required,web.Fingerprint,browsers.Values.Where(v=>v.Sample.Browser==name).Select(v=>new BrowserProof(v.Sample.ProfileId,v.Sample.AppliedPlan,v.Sample.Focused||v.Sample.NetworkFocused,v.AwakeTick)),clock.AwakeMilliseconds,AgentHealthy,agent?.ForegroundBrowser);
                 ready[name]=decision.Ready;reasons[name]=decision.Reason;
             }
             return(Plans.Apps(state,AgentHealthy,reward),web,healthy.ToImmutableDictionary(),state.UninstallReady,ready.ToImmutableDictionary(),reasons.ToImmutableDictionary());

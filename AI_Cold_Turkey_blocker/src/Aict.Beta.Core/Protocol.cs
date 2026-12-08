@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="browser-focus-grace-v40";public const string Release="0.27.2";}
+public static class ComponentVersion {public const string Revision="owned-browser-window-v41";public const string Release="0.27.2";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
@@ -10,6 +10,7 @@ public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSe
 }
 public sealed record AgentDiagnostics(int ProcessId,long Sequence,long UptimeMilliseconds,long LoopIntervalMilliseconds,long PreviousRoundTripMilliseconds,string IdentityStage,long IdentityPendingMilliseconds,long ForegroundMilliseconds=0,long GcPauseMilliseconds=0,long JournalFailures=0);
 public sealed record BrowserSample(string Browser,string ProfileId,string AppliedPlan,bool Focused,bool Idle,string? Domain,string? BlockedDomain=null) {
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool NetworkFocused {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? Url {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public int PatternVersion {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public int TransportVersion {get;init;}

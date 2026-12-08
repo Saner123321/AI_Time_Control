@@ -30,11 +30,21 @@ static class Agent {
         var config=PolicyJson.Parse<System.Text.Json.JsonElement>(File.ReadAllText(Path.Combine(Root,"config.json")));if(config.GetProperty("runId").GetString()!=runId || config.GetProperty("probeSid").GetString()!=WindowsIdentity.GetCurrent().User?.Value)throw new UnauthorizedAccessException("Agent user mismatch");if(BuildMode.HostTrial)HostInstallation.Validate(config.GetProperty("hostTrial").GetBoolean(),config.TryGetProperty("continuousUse",out var continuous)&&continuous.GetBoolean(),config.GetProperty("hostTrialEndsUtc").ValueKind==System.Text.Json.JsonValueKind.Null?null:config.GetProperty("hostTrialEndsUtc").GetDateTimeOffset());userValidated=true;
         if(args.SequenceEqual(new[]{"--session-agent"})) {using var mutex=new Mutex(false,"Local\\AICT-Agent-"+runId);bool held;try{held=mutex.WaitOne(0);}catch(AbandonedMutexException){held=true;}if(!held)return 0;try{await Session();}finally{mutex.ReleaseMutex();}return 0;}
         string id=File.ReadAllText(Path.Combine(Root,"Extension","extension-id.txt")).Trim();if(!args.Contains("chrome-extension://"+id+"/"))throw new UnauthorizedAccessException("Only the installed extension may open native messaging");
-        Browser=ParentBrowser();if(Browser.Length==0)throw new UnauthorizedAccessException("Unsupported native host parent process");
+        var parent=ParentBrowser();
+        Browser=parent.Name;
+        if(parent.Pid==0)throw new UnauthorizedAccessException("Unsupported native host parent process");
         using var input=Console.OpenStandardInput();using var output=Console.OpenStandardOutput();
+        var windowProof=new BrowserWindowProof();
+        bool previouslyUsingWindowProof=false;
         bool first=true;Trace("BrowserBridgeStarted",new{browser=Browser});
         try{await NativeBrowserBridge.Run(input,output,async incoming=>{
-            var sample=incoming with {Browser=Browser};
+            bool windowFocused=windowProof.Observe(incoming.ProfileId,ForegroundBrowserWindow(parent.Pid),incoming.Focused);
+            bool networkFocused=windowFocused&&!incoming.Focused;
+            if(networkFocused!=previouslyUsingWindowProof){
+                Trace("BrowserOwnedWindowProof",new{browser=Browser,active=networkFocused});
+                previouslyUsingWindowProof=networkFocused;
+            }
+            var sample=incoming with {Browser=Browser,NetworkFocused=networkFocused};
             if(first){first=false;Trace("BrowserBridgeProtocol",new{browser=Browser,transportVersion=sample.TransportVersion});}
             try{return await Call(new(){Command=Command.BrowserPulse,Browser=sample});}
             catch{string file=Path.Combine(Root,"state","cleanup-result.json");if(!File.Exists(file))throw;var receipt=PolicyJson.Parse<System.Text.Json.JsonElement>(File.ReadAllText(file));if(!receipt.GetProperty("completed").GetBoolean())throw;return new(true,"UNINSTALLED","卸载已经完成",BrowserPlan:new([],false));}
@@ -42,6 +52,7 @@ static class Agent {
     }
     [StructLayout(LayoutKind.Sequential)] struct LastInput {public uint Size,Tick;}
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
     [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)] static extern bool GetLastInputInfo(ref LastInput info);
     [DllImport("user32.dll",SetLastError=true)] static extern IntPtr OpenInputDesktop(uint flags,[MarshalAs(UnmanagedType.Bool)]bool inherit,uint access);
@@ -92,5 +103,10 @@ static class Agent {
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool Process32FirstW(IntPtr snapshot,ref ProcessEntry entry);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool Process32NextW(IntPtr snapshot,ref ProcessEntry entry);
     [DllImport("kernel32.dll")] [return:MarshalAs(UnmanagedType.Bool)] static extern bool CloseHandle(IntPtr handle);
-    static string ParentBrowser(){IntPtr snapshot=CreateToolhelp32Snapshot(2,0);if(snapshot==new IntPtr(-1))return "";var parents=new Dictionary<uint,(uint Parent,string Name)>();try{var e=new ProcessEntry{Size=(uint)Marshal.SizeOf<ProcessEntry>(),Name=""};if(Process32FirstW(snapshot,ref e))do{parents[e.Pid]=(e.Parent,e.Name);}while(Process32NextW(snapshot,ref e));}finally{CloseHandle(snapshot);}uint pid=(uint)Environment.ProcessId;for(int i=0;i<4 && parents.TryGetValue(pid,out var p);i++){pid=p.Parent;if(parents.TryGetValue(pid,out var parent)){if(parent.Name.Equals("msedge.exe",StringComparison.OrdinalIgnoreCase))return "Edge";if(parent.Name.Equals("chrome.exe",StringComparison.OrdinalIgnoreCase))return "Chrome";}}return "";}
+    static nint ForegroundBrowserWindow(uint browserPid){
+        const uint rootOwner=3;
+        nint window=GetAncestor(GetForegroundWindow(),rootOwner);
+        return window!=0&&GetWindowThreadProcessId(window,out uint pid)!=0&&pid==browserPid?window:0;
+    }
+    static (string Name,uint Pid) ParentBrowser(){IntPtr snapshot=CreateToolhelp32Snapshot(2,0);if(snapshot==new IntPtr(-1))return ("",0);var parents=new Dictionary<uint,(uint Parent,string Name)>();try{var e=new ProcessEntry{Size=(uint)Marshal.SizeOf<ProcessEntry>(),Name=""};if(Process32FirstW(snapshot,ref e))do{parents[e.Pid]=(e.Parent,e.Name);}while(Process32NextW(snapshot,ref e));}finally{CloseHandle(snapshot);}uint pid=(uint)Environment.ProcessId;for(int i=0;i<4 && parents.TryGetValue(pid,out var p);i++){pid=p.Parent;if(parents.TryGetValue(pid,out var parent)){if(parent.Name.Equals("msedge.exe",StringComparison.OrdinalIgnoreCase))return ("Edge",pid);if(parent.Name.Equals("chrome.exe",StringComparison.OrdinalIgnoreCase))return ("Chrome",pid);}}return ("",0);}
 }
