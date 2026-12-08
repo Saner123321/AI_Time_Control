@@ -7,12 +7,24 @@ namespace Aict.Core.Tests;
         var t=new BrowserReadinessTracker();Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge").Ready);
         Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(1000,false)],1000,true,"Edge").Ready);
         Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(1500,false)],1500,true,"Edge").InGrace);
-        Assert.IsFalse(t.Evaluate("Edge",true,"plan",[P(3100,false)],3100,true,"Edge").Ready);
-        Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(3200)],3200,true,"Edge").Ready);
+        var duringDownload=t.Evaluate("Edge",true,"plan",[P(15000,false)],15000,true,"Edge");
+        Assert.IsTrue(duringDownload.Ready);
+        Assert.AreEqual("same_profile_focus_grace",duringDownload.Reason);
+        Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(15500)],15500,true,"Edge").Ready);
     }
     [TestMethod] public void FreshBackgroundPulsesCannotIndefinitelyExtendUnmanagedForegroundGrace(){
         var t=new BrowserReadinessTracker();t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge");
-        t.Evaluate("Edge",true,"plan",[P(1000,false)],1000,true,"Edge");for(long now=3100;now<10000;now+=500)Assert.IsFalse(t.Evaluate("Edge",true,"plan",[P(now,false)],now,true,"Edge").Ready);
+        for(long now=1000;now<=20000;now+=1000)Assert.IsTrue(t.Evaluate("Edge",true,"plan",[P(now,false)],now,true,"Edge").Ready);
+        for(long now=21000;now<=31000;now+=1000)Assert.IsFalse(t.Evaluate("Edge",true,"plan",[P(now,false)],now,true,"Edge").Ready);
+    }
+    [TestMethod] public void ACompetingProfileOrExpiredHeartbeatCannotUseTheDownloadGrace(){
+        var t=new BrowserReadinessTracker();
+        t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge");
+        t.Evaluate("Edge",true,"plan",[P(1000,false)],1000,true,"Edge");
+        var other=new BrowserProof("other","plan",false,5000);
+        Assert.IsFalse(t.Evaluate("Edge",true,"plan",[P(5000,false),other],5000,true,"Edge").Ready);
+        Assert.IsFalse(t.Evaluate("Edge",true,"plan",[P(5000,false)],9500,true,"Edge").Ready);
+        Assert.IsFalse(t.Evaluate("Edge",true,"plan",[other with {AwakeTick=10000}],10000,true,"Edge").Ready);
     }
     [TestMethod] public void HeartbeatLeaseIsBoundedAndDoesNotRenewItselfOnPolling(){
         var t=new BrowserReadinessTracker();t.Evaluate("Edge",true,"plan",[P(0)],0,true,"Edge");
