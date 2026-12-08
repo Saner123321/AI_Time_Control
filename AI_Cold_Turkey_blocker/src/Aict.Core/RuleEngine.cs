@@ -45,7 +45,7 @@ public static class RuleEngine {
         if(!context.WebsiteUrls.IsDefaultOrEmpty&&group.WebsiteMode!=TargetMode.None)site|=context.WebsiteUrls.Any(address=>!Exempt(address)&&(group.WebsiteMode==TargetMode.BlockSelected?WebsitePattern.In(group.WebsiteDomains,address):!WebsitePattern.In(group.WebsiteDomains,address)));
         return app || site;
     }
-    static ImmutableArray<BlockReason> Reasons(PolicyConfiguration policy,RuleGroup group,UsageLedger usage,ClockReading clock,bool telemetryHealthy) {
+    static ImmutableArray<BlockReason> Reasons(PolicyConfiguration policy,RuleGroup group,UsageLedger usage,ClockReading clock,bool telemetryHealthy,long quotaBonusTicks=0) {
         var reasons=ImmutableArray.CreateBuilder<BlockReason>();
         if(!clock.Trusted) reasons.Add(BlockReason.ClockUntrusted);
         if(group.AlwaysBlock) reasons.Add(BlockReason.Always);
@@ -56,7 +56,7 @@ public static class RuleEngine {
         foreach(var quota in QuotaSchedules.Specs(group).Where(q=>QuotaPeriods.At(policy,q,clock.EffectiveUtc).Contains(clock.EffectiveUtc))) {
             var period=QuotaPeriods.At(policy,quota,clock.EffectiveUtc);var account=usage.GetCombined(group.Id,period.Day,quota.Id);
             if(account.UnresolvedGap) reasons.Add(BlockReason.UsageGap);
-            else if(account.ChargedTicks>=quota.Limit.Ticks) reasons.Add(BlockReason.QuotaExhausted);
+            else if(account.ChargedTicks>=quota.Limit.Ticks+quotaBonusTicks) reasons.Add(BlockReason.QuotaExhausted);
         }
         return reasons.ToImmutable();
     }
@@ -74,6 +74,7 @@ public static class RuleEngine {
         return new(decisions.ToImmutable());
     }
     public static ImmutableArray<BlockReason> ActivationReasons(PolicyConfiguration policy,RuleGroup group,UsageLedger usage,ClockReading clock,bool telemetryHealthy=true) => Reasons(policy,group,usage,clock,telemetryHealthy);
+    public static ImmutableArray<BlockReason> ActivationReasons(PolicyConfiguration policy,RuleGroup group,UsageLedger usage,ClockReading clock,bool telemetryHealthy,long quotaBonusTicks) => Reasons(policy,group,usage,clock,telemetryHealthy,quotaBonusTicks);
     public static bool IsModificationLocked(PolicyConfiguration policy,UsageLedger usage,ClockReading clock,bool telemetryHealthy=true) {
         PolicyValidation.Validate(policy);
         return !clock.Trusted || policy.Groups.Any(g=>g.Enabled && g.LockWhileBlocking && !Reasons(policy,g,usage,clock,telemetryHealthy).IsEmpty);

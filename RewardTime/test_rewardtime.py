@@ -261,22 +261,32 @@ class RewardTests(unittest.TestCase):
 
         self.assertEqual(self.ledger.ingest(todoist_events("token", self.now, fetch)), {"inserted": 1, "earned": 0})
 
-    def test_windows_lease_roundtrip_and_scope_binding(self):
+    def test_windows_quota_grant_recovers_and_retries_without_double_debit(self):
         group = uuid.uuid4()
         bridge = WindowsBridge(self.path, uuid.uuid4().hex)
         config = json.loads(bridge.prepare(str(group)).read_bytes())
-        bridge.status = lambda: {**config, "eligible": True}
+        quota = {"canRedeem": True, "periodKey": "a" * 64, "ends": self.now + 120 * MINUTE, "usedTicks": 12_000_000_000}
+        bridge.status = lambda: {**config, "quota": quota}
         self.ledger.ingest([self.log("earned", 25)])
         receipt = bridge.redeem(self.ledger, "test", 10)
         signed = json.loads(bridge.lease_path.read_bytes())
         import base64
         bridge.key().public_key().verify(base64.b64decode(signed["signature"]), signed["payload"].encode(),
             padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
-        self.assertEqual(signed["payload"].split("|")[1:3], [group.hex, receipt["id"]])
+        self.assertEqual(signed["payload"].split("|"),
+                         ["v2", group.hex, quota["periodKey"], receipt["id"], str(quota["usedTicks"]), "10"])
+        self.assertEqual(receipt["until"], quota["ends"])
+        self.assertEqual(bridge.redeem(self.ledger, "test", 10)["id"], receipt["id"])
+        with self.assertRaisesRegex(Refusal, "上次兑换正在应用"):
+            bridge.redeem(self.ledger, "duplicate", 10)
+        self.now += 60 * MINUTE
+        self.assertEqual(self.ledger.active_windows_quota(quota["periodKey"])["id"], receipt["id"])
         bridge.lease_path.unlink()
         bridge.recover(self.ledger)
         self.assertTrue(bridge.lease_path.exists())
         self.assertEqual(self.ledger.snapshot()["balance"], 5)
+        self.now = quota["ends"]
+        self.assertIsNone(self.ledger.active_windows_quota(quota["periodKey"]))
 
     def test_http_android_scope_and_learning_to_reward(self):
         http = ThreadingHTTPServer(("127.0.0.1", 0), handler(Host(self.ledger), android_token="fixture"))

@@ -58,6 +58,14 @@ class Event:
     task: str = ""
 
 
+@dataclass(frozen=True)
+class QuotaRedemption:
+    period_key: str
+    used_ticks: int
+    ends: int
+    accepted_receipt: str | None
+
+
 SYNC_SOURCES = frozenset(SOURCES) - {"aict"}
 HASHED_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -84,6 +92,11 @@ CREATE TABLE IF NOT EXISTS allocation (
     redemption TEXT NOT NULL REFERENCES redemption(id), credit TEXT NOT NULL REFERENCES credit(id),
     minutes INTEGER NOT NULL, PRIMARY KEY(redemption, credit)
 );
+CREATE TABLE IF NOT EXISTS windows_quota (
+    redemption_id TEXT PRIMARY KEY REFERENCES redemption(id),
+    period_key TEXT NOT NULL, baseline_ticks INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS windows_quota_period ON windows_quota(period_key);
 CREATE TABLE IF NOT EXISTS audit (
     sequence INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL,
     ref TEXT NOT NULL, minutes INTEGER NOT NULL, detail TEXT NOT NULL
@@ -246,9 +259,11 @@ class Ledger:
                 raise Refusal("该次完成已被重新打开")
             return self.grant(db, now, day_start(now), f"important:{event['task']}", plan["minutes"], "manually_verified")
 
-    def redeem(self, target, request, minutes, scope=""):
-        if target not in {"curbox", "windows"} or not isinstance(request, str) or not 0 < len(request) <= 100:
+    def redeem(self, target, request, minutes, scope="", quota=None):
+        if target not in {"curbox", "windows", "windows_quota"} or not isinstance(request, str) or not 0 < len(request) <= 100:
             raise Refusal("兑换请求无效")
+        if (quota is not None) != (target == "windows_quota"):
+            raise Refusal("兑换缺少当前额度时段")
         if type(minutes) is not int or minutes <= 0 or (target == "curbox" and minutes != 10):
             raise Refusal("此设备不支持该兑换时长")
         request = digest(f"{target}:{request}")
@@ -258,8 +273,19 @@ class Ledger:
             if receipt is not None:
                 if minutes != receipt["minutes"] or scope != receipt["scope"] or now >= receipt["until"] or (target == "curbox" and now - receipt["issued"] > 15_000):
                     raise Refusal("原兑换请求已结束，请重新发起")
-                return dict(receipt)
-            if db.execute("SELECT 1 FROM redemption WHERE target=? AND until>?", (target, now)).fetchone():
+                if quota is None:
+                    return dict(receipt)
+                latest = self.find_windows_quota(db, now, quota.period_key)
+                if not latest or latest["id"] != receipt["id"]:
+                    raise Refusal("原兑换请求不属于最新额度，请刷新后重试")
+                return latest
+            if quota is not None:
+                if quota.ends <= now:
+                    raise Refusal("额度时段已结束，请刷新后重试")
+                latest = self.find_windows_quota(db, now, quota.period_key)
+                if latest and latest["id"] != quota.accepted_receipt:
+                    raise Refusal("上次兑换正在应用，请刷新后重试")
+            elif db.execute("SELECT 1 FROM redemption WHERE target=? AND until>?", (target, now)).fetchone():
                 raise Refusal("此设备已有正在生效的兑换")
             credits = db.execute("SELECT id,remaining FROM credit WHERE remaining>0 ORDER BY expires,id").fetchall()
             balance = sum(row["remaining"] for row in credits)
@@ -268,8 +294,10 @@ class Ledger:
             if minutes > balance:
                 raise Refusal("奖励余额不足")
             identifier = uuid.uuid4().hex
-            until = now + minutes * MINUTE
+            until = quota.ends if quota is not None else now + minutes * MINUTE
             db.execute("INSERT INTO redemption VALUES(?,?,?,?,?,?,?)", (identifier, target, request, minutes, now, until, scope))
+            if quota is not None:
+                db.execute("INSERT INTO windows_quota VALUES(?,?,?)", (identifier, quota.period_key, quota.used_ticks))
             owed = minutes
             for row in credits:
                 debit = min(owed, row["remaining"])
@@ -278,13 +306,24 @@ class Ledger:
                 owed -= debit
                 if not owed:
                     break
-            self.audit(db, now, "redeemed", identifier, minutes, target)
-            return dict(id=identifier, target=target, issued=now, until=until, minutes=minutes, scope=scope)
+            self.audit(db, now, "redeemed", identifier, minutes, "windows" if quota is not None else target)
+            receipt = dict(id=identifier, target=target, issued=now, until=until, minutes=minutes, scope=scope)
+            if quota is not None:
+                receipt.update(period_key=quota.period_key, baseline_ticks=quota.used_ticks)
+            return receipt
 
-    def active_windows(self):
+    @staticmethod
+    def find_windows_quota(db, now, period_key):
+        receipt = db.execute("""
+            SELECT r.*,w.period_key,w.baseline_ticks FROM windows_quota w
+            JOIN redemption r ON r.id=w.redemption_id
+            WHERE w.period_key=? AND r.until>? ORDER BY r.rowid DESC LIMIT 1
+            """, (period_key, now)).fetchone()
+        return dict(receipt) if receipt else None
+
+    def active_windows_quota(self, period_key):
         with self.transaction() as (db, now):
-            receipt = db.execute("SELECT * FROM redemption WHERE target='windows' AND until>?", (now,)).fetchone()
-            return dict(receipt) if receipt else None
+            return self.find_windows_quota(db, now, period_key)
 
     def snapshot(self):
         with self.transaction() as (db, now):
@@ -304,5 +343,5 @@ class Ledger:
                     "expiries": [tuple(row) for row in db.execute("SELECT expires,sum(remaining) FROM credit WHERE remaining>0 GROUP BY expires")],
                     "focus_seconds": self.active_time(db, start, now) // 1000,
                     "sources": [dict(row) for row in sources], "tasks": [dict(row) for row in tasks],
-                    "active": [dict(row) for row in db.execute("SELECT id,target,minutes,issued,until FROM redemption WHERE until>?", (now,))],
+                    "active": [dict(row) for row in db.execute("SELECT id,target,minutes,issued,until FROM redemption WHERE until>? AND target!='windows_quota'", (now,))],
                     "audit": [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY sequence DESC LIMIT 40")]}

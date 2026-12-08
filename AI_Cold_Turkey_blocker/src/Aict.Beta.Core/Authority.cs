@@ -42,7 +42,6 @@ public sealed class Authority:IDisposable {
     public static EngineSnapshot Initial(IClock clock)=>new(){Policy=new(){ChangeDelay=TimeSpan.Zero},Clock=new(clock.UtcNow,true),ServiceAnchor=new(clock.BootId,clock.Uptime,true){AwakeMilliseconds=clock.AwakeMilliseconds}};
     bool AgentHealthy=>clock.Uptime-lastAgent<=3500;
     RewardBridgeStatus? CurrentReward()=>rewardWindows()?.Status(state,AgentHealthy && storageFault is null && !TrialExpired);
-    Guid? RewardedGroup()=>CurrentReward() is {ActiveId:not null} reward ? reward.GroupId : null;
     string Token=>PolicyJson.Sha256(PolicyJson.Fingerprint(state.Policy)+"/"+state.Pending?.Id+"/"+PolicyJson.Serialize(state.Applications)+"/"+state.UninstallReady);
     void Validate(PolicyConfiguration p) {
         PolicyValidation.Validate(p);if(p.Groups.Count(g=>g.ApplicationMode==TargetMode.AllowSelected)>8)throw new ArgumentException("应用白名单规则最多8组。");
@@ -92,7 +91,7 @@ public sealed class Authority:IDisposable {
         return approved.Where(key=>!labels.Any(label=>label.TaskKey==task && label.VideoKey==key && label.Feedback==FocusFeedback.Distracting)).ToArray();
     }
     string? CheckStudy(string? url)=>FocusActive && state.Clock.Trusted ? study?.Observe(url,clock.AwakeMilliseconds) : null;
-    bool HasRemainingBilibiliQuota(){
+    bool HasRemainingBilibiliQuota(RewardBridgeStatus? reward=null){
         if(storageFault is not null || !state.Clock.Trusted || state.Focus is not {} session
             || !AdaptiveFocus.Locked(session,state.Clock.Reading))return false;
         var now=state.Clock.EffectiveUtc;
@@ -101,12 +100,13 @@ public sealed class Authority:IDisposable {
                 var period=QuotaPeriods.At(state.Policy,quota,now);
                 if(!period.Contains(now))continue;
                 var account=state.Usage.GetCombined(group.Id,period.Day,quota.Id);
-                if(!account.UnresolvedGap && account.ChargedTicks<quota.Limit.Ticks)return true;
+                if(!account.UnresolvedGap && account.ChargedTicks<quota.Limit.Ticks+(reward?.BonusFor(group.Id)??0))return true;
             }
         return false;
     }
-    WebPlan EffectiveWeb(){
-        var basis=Plans.Web(state,AgentHealthy,RewardedGroup());
+    WebPlan EffectiveWeb()=>EffectiveWeb(CurrentReward());
+    WebPlan EffectiveWeb(RewardBridgeStatus? reward){
+        var basis=Plans.Web(state,AgentHealthy,reward);
         var approved=StudyVideos().ToImmutableArray();
         if(FocusActive && state.Clock.Trusted){
             basis=basis with {Groups=basis.Groups.Select(group=>group.Reasons.All(reason=>reason is BlockReason.QuotaExhausted or BlockReason.UsageGap)
@@ -114,7 +114,7 @@ public sealed class Authority:IDisposable {
                 ? group with {StudyVideos=approved.IsEmpty?default:approved,AllowSearchedMixed=group.Reasons.All(reason=>reason==BlockReason.QuotaExhausted)}
                 : group).ToImmutableArray()};
         }
-        var extra=AdaptiveFocus.ExtraGroups(state,basis,TrialExpired,approved,HasRemainingBilibiliQuota());
+        var extra=AdaptiveFocus.ExtraGroups(state,basis,TrialExpired,approved,HasRemainingBilibiliQuota(reward));
         return (extra.IsEmpty ? basis : new(basis.Groups.AddRange(extra),true)) with {ReviewBilibili=FocusActive};
     }
     FocusContinuationResult ConfirmContinuation(FocusContinuation request,bool foreground){
@@ -207,7 +207,7 @@ public sealed class Authority:IDisposable {
             bool manualUnknown=iab&&!visible.IsEmpty&&(manual?.Observation!=ManualObservation.Confirmed||manual.Incomplete||clock.Uptime-manualPulseAt>3500);
             var quotaUrls=visible;
             if(!manualUnknown && !visible.IsEmpty && manual is {RenderedKeys.IsEmpty:false}
-                && HasRemainingBilibiliQuota()){
+                && HasRemainingBilibiliQuota(CurrentReward())){
                 var web=EffectiveWeb();
                 quotaUrls=visible.Where(url=>!manual.RenderedKeys.Contains(ManualViewingRules.Key(url))
                     || Plans.ContinuationFor(web,url) is null).ToImmutableArray();
@@ -232,20 +232,24 @@ public sealed class Authority:IDisposable {
         else if(now-lastPersist>=2000)Commit(state);
     }
     Status Status() {
-        var app=Plans.Apps(state,AgentHealthy,RewardedGroup());var web=EffectiveWeb();
-        var usage=state.Policy.Groups.SelectMany(g=>{var specs=QuotaSchedules.Specs(g).ToArray();if(specs.Length==0)return new[]{new UsageRow(g.Id,g.Name,state.Usage.GetCombined(g.Id,RuleEngine.Day(state.Policy,state.Clock.EffectiveUtc)).ChargedTicks,null,false)};return specs.Select(q=>{var period=QuotaPeriods.At(state.Policy,q,state.Clock.EffectiveUtc);var u=state.Usage.GetCombined(g.Id,period.Day,q.Id);return new UsageRow(g.Id,g.Name,u.ChargedTicks,q.Limit.Ticks,u.HasGap,period.Contains(state.Clock.EffectiveUtc),QuotaSchedules.Label(q),q.Id,u.KnownTicks,u.GapChargedTicks,u.GapEstimated,!u.UnresolvedGap);}).ToArray();}).ToImmutableArray();
-        var explanations=state.Policy.Groups.Where(g=>g.Enabled).Select(g=>new RuleActivation(g.Id,g.Name,BlockExplanations.Describe(state.Policy,g,state.Usage,state.Clock.Reading,AgentHealthy))).Where(r=>!r.Details.IsEmpty).ToImmutableArray();
+        var reward=CurrentReward();var app=Plans.Apps(state,AgentHealthy,reward);var web=EffectiveWeb(reward);
+        var usage=state.Policy.Groups.SelectMany(g=>{var specs=QuotaSchedules.Specs(g).ToArray();if(specs.Length==0)return new[]{new UsageRow(g.Id,g.Name,state.Usage.GetCombined(g.Id,RuleEngine.Day(state.Policy,state.Clock.EffectiveUtc)).ChargedTicks,null,false)};return specs.Select(q=>{
+            var period=QuotaPeriods.At(state.Policy,q,state.Clock.EffectiveUtc);var u=state.Usage.GetCombined(g.Id,period.Day,q.Id);
+            bool active=period.Contains(state.Clock.EffectiveUtc);long limit=q.Limit.Ticks+(active?(reward?.BonusFor(g.Id)??0):0);
+            return new UsageRow(g.Id,g.Name,u.ChargedTicks,limit,u.HasGap,active,QuotaSchedules.Label(q),q.Id,u.KnownTicks,u.GapChargedTicks,u.GapEstimated,!u.UnresolvedGap);
+        }).ToArray();}).ToImmutableArray();
+        var explanations=state.Policy.Groups.Where(g=>g.Enabled).Select(g=>new RuleActivation(g.Id,g.Name,BlockExplanations.Describe(state.Policy,g,state.Usage,state.Clock.Reading,AgentHealthy,reward?.BonusFor(g.Id)??0))).Where(r=>!r.Details.IsEmpty).ToImmutableArray();
         return new(state.Policy,state.Pending,Token,state.Clock.EffectiveUtc,state.Clock.Trusted,state.Clock.Anomaly,storageFault is null,storageFault,state.Applications,usage,new(app.Fingerprint,verifiedApp,actualDenied,actualAllow,appFault),new(web.Required,browsers.Values.Count(v=>clock.Uptime-v.Tick<=3500 && v.Sample.AppliedPlan==web.Fingerprint),AgentHealthy,publishedWeb,firewallClosed,webFault,gateConfirmed,networkStates,ManualExecution()),state.UninstallReady,trialEndsUtc,TrialExpired,explanations){Focus=CurrentFocus()};
     }
     public async Task<(AppPlan Apps,WebPlan Web,ImmutableDictionary<string,bool> BrowserHealthy,bool Uninstall,ImmutableDictionary<string,bool> NetworkReady,ImmutableDictionary<string,string> NetworkReasons)> Desired(CancellationToken ct=default) {
         await gate.WaitAsync(ct);try {
-            Advance();var web=EffectiveWeb();var healthy=new Dictionary<string,bool>();var ready=new Dictionary<string,bool>();var reasons=new Dictionary<string,string>();
+            Advance();var reward=CurrentReward();var web=EffectiveWeb(reward);var healthy=new Dictionary<string,bool>();var ready=new Dictionary<string,bool>();var reasons=new Dictionary<string,string>();
             foreach(string name in new[]{"Edge","Chrome"}){
                 healthy[name]=browsers.Values.Any(v=>v.Sample.Browser==name && clock.Uptime-v.Tick<=3500 && v.Sample.AppliedPlan==web.Fingerprint && (!AgentHealthy?v.Sample.Focused:agent?.ForegroundBrowser!=name || v.Sample.Focused));
                 var decision=networkReadiness.Evaluate(name,web.Required,web.Fingerprint,browsers.Values.Where(v=>v.Sample.Browser==name).Select(v=>new BrowserProof(v.Sample.ProfileId,v.Sample.AppliedPlan,v.Sample.Focused,v.AwakeTick)),clock.AwakeMilliseconds,AgentHealthy,agent?.ForegroundBrowser);
                 ready[name]=decision.Ready;reasons[name]=decision.Reason;
             }
-            return(Plans.Apps(state,AgentHealthy,RewardedGroup()),web,healthy.ToImmutableDictionary(),state.UninstallReady,ready.ToImmutableDictionary(),reasons.ToImmutableDictionary());
+            return(Plans.Apps(state,AgentHealthy,reward),web,healthy.ToImmutableDictionary(),state.UninstallReady,ready.ToImmutableDictionary(),reasons.ToImmutableDictionary());
         }finally{gate.Release();}
     }
     public async Task Observe(AppPlan plan,string? appError,string? webHash,bool closed,string? webError,CancellationToken ct=default,bool networkConfirmed=true,ImmutableArray<BrowserNetworkState>? browserNetworks=null) {await gate.WaitAsync(ct);try {appFault=appError;webFault=webError;publishedWeb=webHash;firewallClosed=closed;gateConfirmed=networkConfirmed;if(browserNetworks is {} networks)networkStates=networkConfirmed?networks:networks.Select(n=>n with{Confirmed=false,Reason="network_readback_failed"}).ToImmutableArray();else if(!networkConfirmed)networkStates=networkStates.Select(n=>n with{Confirmed=false,Reason="network_readback_failed"}).ToImmutableArray();if(appError is null){verifiedApp=plan.Fingerprint;actualDenied=plan.Denied.Select(a=>a.Id).ToImmutableArray();actualAllow=plan.Whitelists.Length;}}finally{gate.Release();}}

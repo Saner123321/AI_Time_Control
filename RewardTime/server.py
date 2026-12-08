@@ -113,9 +113,14 @@ class Host:
         mode = device.mode if device else "standalone"
         if device and mode != "standalone":
             snapshot["sync"]["奖励同步"] = device.status
+        quota = state.get("quota") or {}
+        authoritative = not device or device.authoritative
+        pending = self.ledger.active_windows_quota(quota["periodKey"]) if quota and authoritative else None
         snapshot["windows"] = {"supported": bool(state.get("supported")), "group_id": state.get("groupId"), "mode": mode,
-                               "eligible": bool(state.get("eligible")) and (not device or device.authoritative),
-                               "active": bool(state.get("activeId"))}
+                               "eligible": bool(quota.get("canRedeem")) and authoritative,
+                               "pending": bool(pending and pending["id"] != quota.get("receiptId")),
+                               "reward_remaining_ticks": quota.get("remainingTicks", 0) if quota.get("receiptId") else 0,
+                               "ends": quota.get("ends")}
         return snapshot
 
     def desktop(self, command, data):

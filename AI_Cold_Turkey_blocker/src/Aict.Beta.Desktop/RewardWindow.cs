@@ -48,7 +48,7 @@ internal sealed class RewardWindow : Window
         panel.Children.Add(exchange);
         Ui.Text(exchange, "兑换分钟数");
         exchange.Children.Add(minutes);
-        redeem = Action(exchange, "兑换并临时放行", Redeem);
+        redeem = Action(exchange, "兑换额外额度", Redeem);
         redeem.IsEnabled = false;
         Action(exchange, "刷新", Refresh);
         message = Ui.Text(panel, "");
@@ -133,21 +133,22 @@ internal sealed class RewardWindow : Window
         int focus = state.GetProperty("focus_seconds").GetInt32();
         summary.Text = $"余额 {balance} 分钟　今日获得 {state.GetProperty("earned_today").GetInt32()} 分钟　有效专注 {focus / 60} 分 {focus % 60} 秒";
         sync.Text = string.Join("　", state.GetProperty("sync").EnumerateObject().Select(source => $"{source.Name} · {source.Value.GetString()}"));
-        var redemption = state.GetProperty("active").EnumerateArray().FirstOrDefault(item => item.GetProperty("target").GetString() == "windows");
-        bool pending = redemption.ValueKind != JsonValueKind.Undefined;
+        bool pending = windows.TryGetProperty("pending", out var pendingField) && pendingField.GetBoolean();
+        long remaining = windows.TryGetProperty("reward_remaining_ticks", out var ticks) ? ticks.GetInt64() : 0;
         bool supported = windows.GetProperty("supported").GetBoolean();
-        bool ready = windows.GetProperty("eligible").GetBoolean();
+        bool ready = windows.TryGetProperty("ends", out var ends) && ends.ValueKind == JsonValueKind.Number
+            && windows.GetProperty("eligible").GetBoolean();
         string? mode = windows.TryGetProperty("mode", out var syncMode) ? syncMode.GetString() : null;
         var id = windows.GetProperty("group_id").GetString();
         string? group = options.FirstOrDefault(rule => string.Equals(rule.Id.ToString(), id, StringComparison.OrdinalIgnoreCase))?.Name;
         availability.Text = mode == "secondary" ? "本机是平板端，显示同步余额。兑换由主设备处理。"
             : mode == "unavailable" ? "奖励同步暂不可用，兑换已暂停。"
-            : pending
-            ? $"{(windows.GetProperty("active").GetBoolean() ? "专注计划已接受奖励租约" : "等待专注计划确认奖励租约")}，到期 {ChinaTime(redemption.GetProperty("until").GetInt64())}"
+            : pending ? "兑换已记录，正在等待专注计划更新额度。"
+            : remaining > 0 ? $"{group ?? "已绑定规则"}的奖励额度剩余 {Duration(remaining)}，本时段至 {ChinaTime(ends.GetInt64())}。"
             : !supported ? "专注计划后台需要更新，学习奖励继续入账。"
             : id is null ? "先绑定一条已有的额度规则，再在其基础额度用完后兑换。"
             : ready ? $"{group ?? "已绑定规则"}的额度已用完，可以兑换。" : $"{group ?? "已绑定规则"}当前没有可兑换的额度封锁。";
-        bind.IsEnabled = supported && (mode is not ("secondary" or "unavailable")) && options.Length != 0 && !pending;
+        bind.IsEnabled = supported && (mode is not ("secondary" or "unavailable")) && options.Length != 0 && !pending && remaining == 0;
         redeem.IsEnabled = ready && !pending && balance >= 10;
         minutes.IsReadOnly = balance <= 60;
         if (minutes.IsReadOnly) minutes.Text = "10";
@@ -185,10 +186,10 @@ internal sealed class RewardWindow : Window
     async Task Redeem()
     {
         int amount = ReadMinutes(minutes);
-        if (MessageBox.Show(this, $"兑换 {amount} 分钟并从现在开始计时？", "兑换奖励", MessageBoxButton.OKCancel)
+        if (MessageBox.Show(this, $"为当前额度时段增加 {amount} 分钟？按原规则记录的使用时间扣除，剩余额度随本时段结束重置。", "兑换奖励", MessageBoxButton.OKCancel)
             != MessageBoxResult.OK) return;
         await client.Call("windows.redeem", new { request = Guid.NewGuid().ToString("N"), minutes = amount });
-        message.Text = "扣款已记录，正在确认专注计划的租约状态。";
+        message.Text = "兑换已记录，正在读取更新后的可用额度。";
         await Refresh();
     }
 
@@ -196,6 +197,12 @@ internal sealed class RewardWindow : Window
         ? result : throw new ArgumentException("请输入正整数分钟数。");
 
     static string ChinaTime(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm:ss");
+
+    static string Duration(long ticks)
+    {
+        long seconds = (ticks + TimeSpan.TicksPerSecond - 1) / TimeSpan.TicksPerSecond;
+        return $"{seconds / 60} 分 {seconds % 60} 秒";
+    }
 
     static string FormatAudit(JsonElement item)
     {
