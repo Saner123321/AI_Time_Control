@@ -116,7 +116,7 @@ public partial class MainWindow : Window {
         var bounded=status.Usage.Where(u=>u.LimitTicks.HasValue);
         var used=bounded.Where(u=>u.GroupId==editing?.Id).OrderByDescending(u=>u.QuotaWindowActive).FirstOrDefault()
             ??bounded.OrderByDescending(u=>u.QuotaWindowActive).FirstOrDefault();
-        if(used is {LimitTicks:{} limit})UsageText.Text+="\n"+used.Name+" · "+used.QuotaWindowLabel+"\n本周期已用 "+Duration(TimeSpan.FromTicks(used.UsedTicks))+" / "+Duration(TimeSpan.FromTicks(limit))+(used.QuotaWindowActive?"":"\n当前在额度时段外");
+        if(used is {LimitTicks:{} limit})UsageText.Text+="\n"+used.Name+" · "+used.QuotaWindowLabel+"\n本周期已用 "+QuotaDuration(used.UsedTicks)+" / "+QuotaDuration(limit)+(used.QuotaWindowActive?"":"\n当前在额度时段外");
         if(used?.HasGap==true)UsageText.Text+=used.GapChargeComplete?"\n包含失联扣时 "+TimeSpan.FromTicks(used.GapChargedTicks).TotalSeconds.ToString("0.#")+" 秒"+(used.GapEstimated?"（旧记录保守估算）":""):"\n旧版缺口尚待换算";
         foreach(var slot in quotaSlots)slot.ShowUsage(status.Usage.FirstOrDefault(u=>u.GroupId==editing?.Id && (u.QuotaSlotId==slot.Id || slot.Legacy && u.QuotaSlotId is null)));
         var execution=status.Execution;var web=status.Websites;
@@ -160,6 +160,15 @@ public partial class MainWindow : Window {
     void ShowCurrentRules(object sender,RoutedEventArgs e){editingPending=false;UpdateRuleList();StartDraft(VisiblePolicy().Groups.FirstOrDefault(g=>g.Id==editing?.Id)??VisiblePolicy().Groups.FirstOrDefault()??NewGroup());}
     void ShowPendingRules(object sender,RoutedEventArgs e){if(latest?.Pending is null)return;editingPending=true;UpdateRuleList();StartDraft(VisiblePolicy().Groups.FirstOrDefault(g=>g.Id==editing?.Id)??VisiblePolicy().Groups.FirstOrDefault()??NewGroup());}
     static string Duration(TimeSpan value) => value.TotalHours>=1?Math.Ceiling(value.TotalHours)+" 小时":value.TotalMinutes>=1?Math.Ceiling(value.TotalMinutes)+" 分钟":Math.Ceiling(value.TotalSeconds)+" 秒";
+    static string QuotaDuration(long ticks)
+    {
+        var value=TimeSpan.FromTicks(ticks);
+        var parts=new List<string>(3);
+        if(value.TotalHours>=1) parts.Add($"{(long)value.TotalHours} 小时");
+        if(value.Minutes>0) parts.Add($"{value.Minutes} 分钟");
+        if(value.Seconds>0 || parts.Count==0) parts.Add($"{value.Seconds} 秒");
+        return string.Join(" ",parts);
+    }
     void Disconnected(Exception ex) {
         BackendState.Text="后台：未连接";SubmitButton.IsEnabled=false;CancelButton.IsEnabled=false;ReviewButton.IsEnabled=false;
         BackendState.SetResourceReference(TextBlock.ForegroundProperty, "Error");
@@ -383,6 +392,13 @@ public partial class MainWindow : Window {
         ShowStatus(received with{EditToken=new string('1',64)});
         if(RuleName.Text!="保留未提交内容"||!UsageText.Text.Contains("21 分钟 / 20 分钟"))
             throw new InvalidOperationException("同步覆盖本机草稿或额度回退到过去时段");
+        var atHour=received.Usage[1] with{LimitTicks=TimeSpan.FromSeconds(3605).Ticks};
+        ShowStatus(received with{Usage=received.Usage.SetItem(1,atHour with{UsedTicks=TimeSpan.FromSeconds(3599).Ticks})});
+        if(!UsageText.Text.Contains("59 分钟 59 秒 / 1 小时 5 秒"))
+            throw new InvalidOperationException("用量或额度在一小时边界前被进位");
+        ShowStatus(received with{Usage=received.Usage.SetItem(1,atHour with{UsedTicks=TimeSpan.FromSeconds(3601).Ticks})});
+        if(!UsageText.Text.Contains("1 小时 1 秒 / 1 小时 5 秒"))
+            throw new InvalidOperationException("超过一小时的用量或额度被进位");
         ShowStatus(blankStatus);
         var empty=NewGroup();if(empty.Cycle is not null)throw new InvalidOperationException("新规则不应默认启用循环");StartDraft(empty);
         RuleName.Text="自用版界面检查";ApplicationModeForTest();
@@ -400,7 +416,7 @@ public partial class MainWindow : Window {
         await AppearanceSelfTest.Render(organizer, Path.Combine(output,"exceptions.png"));
         organizer.Close();
         await AppearanceSelfTest.Run(this, connection, output);
-        File.WriteAllText(Path.Combine(output,"result.json"),PolicyJson.Serialize(new{passed=true,customWebsites=true,quotaConfigured=true,windowQuota=true,independentQuotaSlots=2,pendingFrozen=true,exceptionNotes=true,groupSearch=true,newRulesHaveNoCycle=true,continuousModeTitle=true,appearance=true,incomingSyncRule=true,activeSyncQuota=true,systemWrites=false}));
+        File.WriteAllText(Path.Combine(output,"result.json"),PolicyJson.Serialize(new{passed=true,customWebsites=true,quotaConfigured=true,windowQuota=true,independentQuotaSlots=2,pendingFrozen=true,exceptionNotes=true,groupSearch=true,newRulesHaveNoCycle=true,continuousModeTitle=true,appearance=true,incomingSyncRule=true,activeSyncQuota=true,quotaDurationBoundaries=true,systemWrites=false}));
         Application.Current.Shutdown(0);
         void ApplicationModeForTest(){AppMode.SelectedIndex=0;}
     }
