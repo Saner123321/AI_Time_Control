@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import re
 import sqlite3
 import time
@@ -10,6 +11,7 @@ import uuid
 
 
 MINUTE = 60_000
+TICKS_PER_MINUTE = 600_000_000
 DAY = 24 * 60 * MINUTE
 SHANGHAI = timezone(timedelta(hours=8))
 LIFETIME = 7 * DAY
@@ -97,6 +99,10 @@ CREATE TABLE IF NOT EXISTS windows_quota (
     period_key TEXT NOT NULL, baseline_ticks INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS windows_quota_period ON windows_quota(period_key);
+CREATE TABLE IF NOT EXISTS windows_request (
+    device TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL,
+    PRIMARY KEY(device, request)
+);
 CREATE TABLE IF NOT EXISTS audit (
     sequence INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL,
     ref TEXT NOT NULL, minutes INTEGER NOT NULL, detail TEXT NOT NULL
@@ -264,66 +270,89 @@ class Ledger:
             raise Refusal("兑换请求无效")
         if (quota is not None) != (target == "windows_quota"):
             raise Refusal("兑换缺少当前额度时段")
+        with self.transaction() as (db, now):
+            return self.redeem_in_transaction(db, now, target, request, minutes, scope, quota)
+
+    def settle_windows_request(self, device, order):
+        request = order["id"]
+        with self.transaction() as (db, now):
+            saved = db.execute("SELECT result FROM windows_request WHERE device=? AND request=?",
+                               (device, request)).fetchone()
+            if saved:
+                return json.loads(saved["result"])
+            try:
+                quota = QuotaRedemption(order["period"], order["used"], order["ends"], order["accepted"])
+                receipt = self.redeem_in_transaction(db, now, "windows_quota", f"{device}:{request}",
+                                                     order["minutes"], f"{device}:{order['group']}", quota)
+                result = {"id": request, "receipt": receipt}
+            except Refusal as error:
+                result = {"id": request, "error": str(error)}
+            db.execute("INSERT INTO windows_request VALUES(?,?,?)", (device, request, json.dumps(result)))
+            return result
+
+    def redeem_in_transaction(self, db, now, target, request, minutes, scope, quota):
         if type(minutes) is not int or minutes <= 0 or (target == "curbox" and minutes != 10):
             raise Refusal("此设备不支持该兑换时长")
         request = digest(f"{target}:{request}")
-        with self.transaction() as (db, now):
-            self.expire(db, now)
-            receipt = db.execute("SELECT * FROM redemption WHERE target=? AND request=?", (target, request)).fetchone()
-            if receipt is not None:
-                if minutes != receipt["minutes"] or scope != receipt["scope"] or now >= receipt["until"] or (target == "curbox" and now - receipt["issued"] > 15_000):
-                    raise Refusal("原兑换请求已结束，请重新发起")
-                if quota is None:
-                    return dict(receipt)
-                latest = self.find_windows_quota(db, now, quota.period_key)
-                if not latest or latest["id"] != receipt["id"]:
-                    raise Refusal("原兑换请求不属于最新额度，请刷新后重试")
-                return latest
-            if quota is not None:
-                if quota.ends <= now:
-                    raise Refusal("额度时段已结束，请刷新后重试")
-                latest = self.find_windows_quota(db, now, quota.period_key)
-                if latest and latest["id"] != quota.accepted_receipt:
+        self.expire(db, now)
+        receipt = db.execute("SELECT * FROM redemption WHERE target=? AND request=?", (target, request)).fetchone()
+        if receipt is not None:
+            if minutes != receipt["minutes"] or scope != receipt["scope"] or now >= receipt["until"] or (target == "curbox" and now - receipt["issued"] > 15_000):
+                raise Refusal("原兑换请求已结束，请重新发起")
+            if quota is None:
+                return dict(receipt)
+            latest = self.find_windows_quota(db, now, quota.period_key)
+            if not latest or latest["id"] != receipt["id"]:
+                raise Refusal("原兑换请求不属于最新额度，请刷新后重试")
+            return latest
+        if quota is not None:
+            if quota.ends <= now:
+                raise Refusal("额度时段已结束，请刷新后重试")
+            latest = self.find_windows_quota(db, now, quota.period_key)
+            if latest:
+                if latest["scope"] == scope and latest["id"] != quota.accepted_receipt:
                     raise Refusal("上次兑换正在应用，请刷新后重试")
-            elif db.execute("SELECT 1 FROM redemption WHERE target=? AND until>?", (target, now)).fetchone():
-                raise Refusal("此设备已有正在生效的兑换")
-            credits = db.execute("SELECT id,remaining FROM credit WHERE remaining>0 ORDER BY expires,id").fetchall()
-            balance = sum(row["remaining"] for row in credits)
-            if minutes != 10 and balance <= 60:
-                raise Refusal("余额超过 60 分钟后可在 Windows 自选时长")
-            if minutes > balance:
-                raise Refusal("奖励余额不足")
-            identifier = uuid.uuid4().hex
-            until = quota.ends if quota is not None else now + minutes * MINUTE
-            db.execute("INSERT INTO redemption VALUES(?,?,?,?,?,?,?)", (identifier, target, request, minutes, now, until, scope))
-            if quota is not None:
-                db.execute("INSERT INTO windows_quota VALUES(?,?,?)", (identifier, quota.period_key, quota.used_ticks))
-            owed = minutes
-            for row in credits:
-                debit = min(owed, row["remaining"])
-                db.execute("UPDATE credit SET remaining=remaining-? WHERE id=?", (debit, row["id"]))
-                db.execute("INSERT INTO allocation VALUES(?,?,?)", (identifier, row["id"], debit))
-                owed -= debit
-                if not owed:
-                    break
-            self.audit(db, now, "redeemed", identifier, minutes, "windows" if quota is not None else target)
-            receipt = dict(id=identifier, target=target, issued=now, until=until, minutes=minutes, scope=scope)
-            if quota is not None:
-                receipt.update(period_key=quota.period_key, baseline_ticks=quota.used_ticks)
-            return receipt
+                if latest["scope"] != scope and quota.used_ticks < latest["baseline_ticks"] + latest["minutes"] * TICKS_PER_MINUTE:
+                    raise Refusal("另一台设备在这个时段已有一笔兑换，等共享用量同步并用完后再试")
+        elif db.execute("SELECT 1 FROM redemption WHERE target=? AND until>?", (target, now)).fetchone():
+            raise Refusal("此设备已有正在生效的兑换")
+        credits = db.execute("SELECT id,remaining FROM credit WHERE remaining>0 ORDER BY expires,id").fetchall()
+        balance = sum(row["remaining"] for row in credits)
+        if minutes != 10 and balance <= 60:
+            raise Refusal("余额超过 60 分钟后可在 Windows 自选时长")
+        if minutes > balance:
+            raise Refusal("奖励余额不足")
+        identifier = uuid.uuid4().hex
+        until = quota.ends if quota is not None else now + minutes * MINUTE
+        db.execute("INSERT INTO redemption VALUES(?,?,?,?,?,?,?)", (identifier, target, request, minutes, now, until, scope))
+        if quota is not None:
+            db.execute("INSERT INTO windows_quota VALUES(?,?,?)", (identifier, quota.period_key, quota.used_ticks))
+        owed = minutes
+        for row in credits:
+            debit = min(owed, row["remaining"])
+            db.execute("UPDATE credit SET remaining=remaining-? WHERE id=?", (debit, row["id"]))
+            db.execute("INSERT INTO allocation VALUES(?,?,?)", (identifier, row["id"], debit))
+            owed -= debit
+            if not owed:
+                break
+        self.audit(db, now, "redeemed", identifier, minutes, "windows" if quota is not None else target)
+        receipt = dict(id=identifier, target=target, issued=now, until=until, minutes=minutes, scope=scope)
+        if quota is not None:
+            receipt.update(period_key=quota.period_key, baseline_ticks=quota.used_ticks)
+        return receipt
 
     @staticmethod
-    def find_windows_quota(db, now, period_key):
+    def find_windows_quota(db, now, period_key, scope=None):
         receipt = db.execute("""
             SELECT r.*,w.period_key,w.baseline_ticks FROM windows_quota w
             JOIN redemption r ON r.id=w.redemption_id
-            WHERE w.period_key=? AND r.until>? ORDER BY r.rowid DESC LIMIT 1
-            """, (period_key, now)).fetchone()
+            WHERE w.period_key=? AND r.until>? AND (? IS NULL OR r.scope=?) ORDER BY r.rowid DESC LIMIT 1
+            """, (period_key, now, scope, scope)).fetchone()
         return dict(receipt) if receipt else None
 
-    def active_windows_quota(self, period_key):
+    def active_windows_quota(self, period_key, scope=None):
         with self.transaction() as (db, now):
-            return self.find_windows_quota(db, now, period_key)
+            return self.find_windows_quota(db, now, period_key, scope)
 
     def snapshot(self):
         with self.transaction() as (db, now):

@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from adapters import anki_card_events, anki_events, current_anki_events, macro_events, todoist_events, aict_events
 from anki_foreground import ForegroundMeter, HOME_GRACE, Sample, SOURCE
 from device_rewards import DeviceRewards, POLICY_CONTEXT, pack_bytes, read_pairing, reward_path
-from ledger import DAY, MINUTE, Event, Ledger, Refusal, iso_ms
+from ledger import DAY, MINUTE, TICKS_PER_MINUTE, Event, Ledger, QuotaRedemption, Refusal, iso_ms
 from server import Host, ThreadingHTTPServer, handler
 from windows_bridge import WindowsBridge
 
@@ -204,7 +204,7 @@ class RewardTests(unittest.TestCase):
         self.assertEqual(host.desktop("macro.import", {"text": '{"type":"focus_completed","start":"2026-12-04T12:00:00+08:00","end":"2026-12-04T12:25:00+08:00"}'})["earned"], 15)
         self.assertEqual(host.desktop("account", {})["balance"], 15)
 
-    def test_reward_sync_merges_evidence_and_shares_authoritative_balance(self):
+    def paired_devices(self, windows=False):
         folder = self.path / "paired"
         folder.mkdir()
         key = b"p" * 32
@@ -220,13 +220,17 @@ class RewardTests(unittest.TestCase):
             settings = read_pairing(config)
             policy_frame = json.dumps({"deviceId": str(device), "websiteRules": [] if primary else None}).encode()
             (folder / f"{settings.prefix}{device.hex}.bin").write_bytes(pack_bytes(policy_frame, key, POLICY_CONTEXT))
-            devices.append(DeviceRewards(local, root, config, device.hex))
-        primary, secondary = devices
-        host = Host(tablet_ledger, device_rewards=secondary)
+            bridge = WindowsBridge(root, device.hex) if windows else None
+            devices.append(DeviceRewards(local, root, config, device.hex, bridge))
+        return devices
+
+    def test_reward_sync_merges_evidence_and_shares_authoritative_balance(self):
+        primary, secondary = self.paired_devices()
+        host = Host(secondary.ledger, device_rewards=secondary)
         event = self.log("reading", 10, source="anki")
         self.ledger.ingest([event])
         host.ingest([event, Event("anki_cards", "new-on-tablet", "card_created", self.now)])
-        self.assertEqual(tablet_ledger.snapshot()["balance"], 0)
+        self.assertEqual(secondary.ledger.snapshot()["balance"], 0)
         secondary.cycle()
         primary.cycle()
         secondary.cycle()
@@ -238,9 +242,76 @@ class RewardTests(unittest.TestCase):
         primary.cycle()
         self.assertEqual(self.ledger.snapshot()["balance"], 6)
         self.assertEqual(primary.status, "平板已确认收到这次余额")
-        encrypted = reward_path(primary.pairing, secondary_id.hex).read_bytes()
+        encrypted = reward_path(primary.pairing, secondary.device_id).read_bytes()
         self.assertNotIn(b"new-on-tablet", encrypted)
         self.assertNotIn(b"card_created", encrypted)
+
+    def test_tablet_request_survives_restart_and_grant_applies_only_on_tablet(self):
+        primary, secondary = self.paired_devices(windows=True)
+        group = uuid.uuid4().hex
+        for device in (primary, secondary):
+            config = json.loads(device.bridge.prepare(group).read_bytes())
+            quota = {"canRedeem": True, "periodKey": "d" * 64, "ends": self.now + 60 * MINUTE,
+                     "usedTicks": 20 * TICKS_PER_MINUTE, "receiptId": None}
+            device.bridge.status = lambda config=config, quota=quota: {**config, "supported": True, "quota": quota}
+        self.ledger.ingest([self.log("redeem-on-tablet", 50)])
+        primary.cycle()
+        secondary.cycle()
+        host = Host(secondary.ledger, secondary.bridge, secondary)
+        request = {"request": uuid.uuid4().hex, "minutes": 10}
+        self.assertTrue(host.account()["windows"]["eligible"])
+        self.assertTrue(host.desktop("windows.redeem", request)["pending"])
+        self.assertEqual(self.ledger.snapshot()["balance"], 25)
+        self.assertEqual(secondary.ledger.snapshot()["balance"], 0)
+        self.assertTrue(host.desktop("windows.redeem", request)["pending"])
+        with self.assertRaises(Refusal):
+            host.desktop("windows.redeem", {**request, "request": uuid.uuid4().hex})
+        secondary = DeviceRewards(secondary.ledger, secondary.root, secondary.settings_path, secondary.device_id, secondary.bridge)
+        secondary.cycle()
+        primary.cycle()
+        primary.cycle()
+        self.assertEqual(self.ledger.snapshot()["balance"], 15)
+        with self.assertRaisesRegex(Refusal, "另一台设备"):
+            primary.bridge.redeem(self.ledger, "desktop-retry", 10)
+        primary.bridge.recover(self.ledger)
+        self.assertFalse(primary.bridge.lease_path.exists())
+        secondary.cycle()
+        signed = json.loads(secondary.bridge.lease_path.read_bytes())
+        self.assertEqual(signed["payload"].split("|")[1:3], [group, "d" * 64])
+        self.assertTrue(secondary.outbox()["pending"])
+        quota = secondary.bridge.status()["quota"]
+        quota.update(receiptId=signed["payload"].split("|")[3], canRedeem=False)
+        secondary.cycle()
+        self.assertFalse(secondary.outbox()["pending"])
+        self.assertEqual(secondary.ledger.snapshot()["balance"], 0)
+
+    def test_concurrent_tablet_and_desktop_cannot_spend_the_same_balance(self):
+        self.ledger.ingest([self.log("earned-for-race", 25)])
+        device = uuid.uuid4().hex
+        order = {"id": uuid.uuid4().hex, "group": uuid.uuid4().hex, "period": "a" * 64,
+                 "minutes": 10, "ends": self.now + 60 * MINUTE,
+                 "used": 20 * TICKS_PER_MINUTE, "accepted": None}
+        race = threading.Barrier(2)
+
+        def tablet():
+            race.wait()
+            return self.ledger.settle_windows_request(device, order)
+
+        def desktop():
+            race.wait()
+            quota = QuotaRedemption("b" * 64, order["used"], order["ends"], None)
+            try:
+                return {"receipt": self.ledger.redeem("windows_quota", "desktop", 10, uuid.uuid4().hex, quota)}
+            except Refusal as error:
+                return {"error": str(error)}
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tablet_result, desktop_result = [future.result(timeout=5) for future in (pool.submit(tablet), pool.submit(desktop))]
+        self.assertEqual(sum("receipt" in result for result in (tablet_result, desktop_result)), 1)
+        self.assertEqual(self.ledger.snapshot()["balance"], 5)
+        self.now = order["ends"] + MINUTE
+        self.assertEqual(self.ledger.settle_windows_request(device, order), tablet_result)
+        self.assertEqual(self.ledger.snapshot()["balance"], 5)
 
     def test_macro_strict_pattern_and_existing_exports(self):
         lines = ["other entry", "focus done 2026-12-04T12:00:00+08:00 2026-12-04T12:25:00+08:00"]

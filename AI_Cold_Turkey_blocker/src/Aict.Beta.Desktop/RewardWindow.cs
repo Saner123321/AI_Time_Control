@@ -139,16 +139,19 @@ internal sealed class RewardWindow : Window
         bool ready = windows.TryGetProperty("ends", out var ends) && ends.ValueKind == JsonValueKind.Number
             && windows.GetProperty("eligible").GetBoolean();
         string? mode = windows.TryGetProperty("mode", out var syncMode) ? syncMode.GetString() : null;
+        bool remoteReady = windows.TryGetProperty("remote_ready", out var remote) && remote.GetBoolean();
+        if (windows.TryGetProperty("remote_message", out var remoteMessage) && remoteMessage.GetString() is { } receiptMessage)
+            sync.Text += $"\n平板兑换 · {receiptMessage}";
         var id = windows.GetProperty("group_id").GetString();
         string? group = options.FirstOrDefault(rule => string.Equals(rule.Id.ToString(), id, StringComparison.OrdinalIgnoreCase))?.Name;
-        availability.Text = mode == "secondary" ? "本机是平板端，显示同步余额。兑换由主设备处理。"
-            : mode == "unavailable" ? "奖励同步暂不可用，兑换已暂停。"
-            : pending ? "兑换已记录，正在等待专注计划更新额度。"
+        availability.Text = mode == "unavailable" ? "奖励同步暂不可用，兑换已暂停。"
+            : pending ? (mode == "secondary" ? "正在等待主设备确认扣款并同步本机额度。" : "兑换已记录，正在等待专注计划更新额度。")
             : remaining > 0 ? $"{group ?? "已绑定规则"}的奖励额度剩余 {Duration(remaining)}，本时段至 {ChinaTime(ends.GetInt64())}。"
             : !supported ? "专注计划后台需要更新，学习奖励继续入账。"
             : id is null ? "先绑定一条已有的额度规则，再在其基础额度用完后兑换。"
+            : mode == "secondary" && !remoteReady ? "等候主设备同步支持平板兑换的版本。"
             : ready ? $"{group ?? "已绑定规则"}的额度已用完，可以兑换。" : $"{group ?? "已绑定规则"}当前没有可兑换的额度封锁。";
-        bind.IsEnabled = supported && (mode is not ("secondary" or "unavailable")) && options.Length != 0 && !pending && remaining == 0;
+        bind.IsEnabled = supported && mode != "unavailable" && options.Length != 0 && !pending && remaining == 0;
         redeem.IsEnabled = ready && !pending && balance >= 10;
         minutes.IsReadOnly = balance <= 60;
         if (minutes.IsReadOnly) minutes.Text = "10";
@@ -188,8 +191,9 @@ internal sealed class RewardWindow : Window
         int amount = ReadMinutes(minutes);
         if (MessageBox.Show(this, $"为当前额度时段增加 {amount} 分钟？按原规则记录的使用时间扣除，剩余额度随本时段结束重置。", "兑换奖励", MessageBoxButton.OKCancel)
             != MessageBoxResult.OK) return;
-        await client.Call("windows.redeem", new { request = Guid.NewGuid().ToString("N"), minutes = amount });
-        message.Text = "兑换已记录，正在读取更新后的可用额度。";
+        var result = await client.Call("windows.redeem", new { request = Guid.NewGuid().ToString("N"), minutes = amount });
+        message.Text = result.TryGetProperty("pending", out var queued) && queued.GetBoolean()
+            ? "已提交兑换，主设备确认后额度自动到账。" : "兑换已记录，正在读取更新后的可用额度。";
         await Refresh();
     }
 

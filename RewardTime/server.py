@@ -115,10 +115,14 @@ class Host:
             snapshot["sync"]["奖励同步"] = device.status
         quota = state.get("quota") or {}
         authoritative = not device or device.authoritative
-        pending = self.ledger.active_windows_quota(quota["periodKey"]) if quota and authoritative else None
+        group = uuid.UUID(state["groupId"]).hex if quota else None
+        pending = self.ledger.active_windows_quota(quota["periodKey"], group) if quota and authoritative else None
+        remote = device.outbox() if mode == "secondary" else {}
+        remote_ready = mode == "secondary" and device.can_request()
         snapshot["windows"] = {"supported": bool(state.get("supported")), "group_id": state.get("groupId"), "mode": mode,
-                               "eligible": bool(quota.get("canRedeem")) and authoritative,
-                               "pending": bool(pending and pending["id"] != quota.get("receiptId")),
+                               "eligible": bool(quota.get("canRedeem")) and (authoritative or remote_ready),
+                               "pending": bool(remote.get("pending") or (pending and pending["id"] != quota.get("receiptId"))),
+                               "remote_ready": remote_ready, "remote_message": remote.get("message"),
                                "reward_remaining_ticks": quota.get("remainingTicks", 0) if quota.get("receiptId") else 0,
                                "ends": quota.get("ends")}
         return snapshot
@@ -127,11 +131,20 @@ class Host:
         if command == "account":
             return self.account()
         if command == "windows.prepare" and self.bridge:
-            self.require_authority()
+            device = self.device_rewards
+            if device:
+                device.read_settings()
+                if device.mode == "unavailable" or device.outbox().get("pending"):
+                    raise Refusal("先处理奖励同步或等待当前兑换确认，再绑定额度规则")
             with self.publish_lock:
                 config = self.bridge.prepare(data["group"])
                 return {"public_key": json.loads(config.read_text())["publicKeyPem"]}
         if command == "windows.redeem" and self.bridge:
+            device = self.device_rewards
+            if device:
+                device.read_settings()
+                if device.mode == "secondary":
+                    return device.request_windows(data["request"], data["minutes"])
             self.require_authority()
             with self.publish_lock:
                 return self.bridge.redeem(self.ledger, data["request"], data["minutes"])
@@ -265,7 +278,7 @@ def main():
         parser.error("在专注计划窗口打开奖励时间，或使用 --android-bind 为 Curbox 启动配套主机")
     ledger = Ledger(root / "account.sqlite", args.cap)
     native_data = root == (local / "RewardTime").resolve()
-    device_rewards = DeviceRewards(ledger, root, local / "AICT" / f"device-sync-{run_id}.json", run_id) if bridge and native_data else None
+    device_rewards = DeviceRewards(ledger, root, local / "AICT" / f"device-sync-{run_id}.json", run_id, bridge) if bridge and native_data else None
     host = Host(ledger, bridge, device_rewards)
     anki_root = (Path(os.environ["APPDATA"]) / "Anki2").resolve() if "APPDATA" in os.environ else None
     anki = args.anki.resolve() if args.anki else None
