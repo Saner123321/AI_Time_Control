@@ -7,6 +7,10 @@
     const box = node.getBoundingClientRect();
     return box.width >= 180 && box.height >= 100 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
   };
+  const playing = (fullscreen = null) =>
+    Array.from(document.querySelectorAll('video')).some(player =>
+      (!fullscreen || fullscreen.contains(player)) && visible(player) &&
+      player.readyState >= 2 && !player.paused && !player.ended && !player.seeking);
   const listing = () => location.hostname === 'search.bilibili.com'
     || (location.hostname === 'space.bilibili.com' && /(?:^|\/)favlist(?:\/|$)/i.test(location.pathname));
   function pausePreview(player) {
@@ -14,7 +18,12 @@
   }
   addEventListener('play', event => pausePreview(event.target), true);
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    if (sender.id !== chrome.runtime.id || message?.type !== 'aict-focus-snapshot') return;
+    if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'aict-live-playback') {
+      const room = location.hostname === 'live.bilibili.com' && /^\/(\d{1,18})\/?$/.exec(location.pathname);
+      return reply(room && document.visibilityState === 'visible' && playing(document.fullscreenElement) ? room[1] : null);
+    }
+    if (message?.type !== 'aict-focus-snapshot') return;
     previewUntil = message.suppressPreview ? Math.min(Date.now() + 3500, Date.parse(message.endsUtc)) : 0;
     if (listing() && previewUntil) for (const player of document.querySelectorAll('video')) pausePreview(player);
     if (document.visibilityState !== 'visible') return reply(null);
@@ -30,7 +39,6 @@
       .replace(/[_\-\s]*哔哩哔哩(?:_bilibili)?$/i, '') : '';
     const description = same ? metadata('meta[property="og:description"]') || metadata('meta[name="description"]') : '';
     const tags = same ? [...new Set(Array.from(document.querySelectorAll('.tag-panel a,.tag-link,.video-tag-container a,a.tag-item'), el => el.textContent.trim()))].slice(0, 12).join(' ') : '';
-    const playing = Array.from(document.querySelectorAll('video')).some(player => visible(player) && player.readyState >= 2 && !player.paused && !player.ended && !player.seeking);
-    reply({key,title:text(rawTitle,250),description:text(description,500),tags:text(tags,240),playing});
+    reply({key,title:text(rawTitle,250),description:text(description,500),tags:text(tags,240),playing:playing()});
   });
 })();

@@ -69,11 +69,6 @@ public sealed class Authority:IDisposable {
         if(unknown){if(gapSince is null){gapSince=from;gapTicks=0;gapReportAt=clock.Uptime;Trace("QuotaGapStarted",new{fromUtc=from,reason,heartbeatAgeMs=clock.Uptime-lastAgent,lastSample=agent?.Diagnostics});}gapTicks=checked(gapTicks+duration.Ticks);if(clock.Uptime-gapReportAt>=60000){gapReportAt=clock.Uptime;Trace("QuotaGapProgress",new{fromUtc=gapSince,unobservedSeconds=gapTicks/(double)TimeSpan.TicksPerSecond,reason});}}
         else if(gapSince is not null){Trace("QuotaGapEnded",new{fromUtc=gapSince,untilUtc=from,unobservedSeconds=gapTicks/(double)TimeSpan.TicksPerSecond,reason});gapSince=null;gapTicks=0;}
     }
-    string? ActiveDomain() {
-        if(!AgentHealthy || agent is null || agent.Locked)return null;
-        var focused=browsers.Values.Where(v=>clock.Uptime-v.Tick<=3500 && v.Sample.Browser==agent.ForegroundBrowser && v.Sample.Focused && !v.Sample.Idle).OrderByDescending(v=>v.Tick).FirstOrDefault();
-        return focused.Sample?.Domain;
-    }
     ImmutableArray<string> ManualUrls()=>clock.AwakeMilliseconds>=manualProofAt&&clock.AwakeMilliseconds-manualProofAt<=2500?manualUrls:[];
     bool FocusActive => AdaptiveFocus.Active(state,TrialExpired);
     void EnsureContinuousFocus(){
@@ -204,10 +199,15 @@ public sealed class Authority:IDisposable {
         if(suspended)Trace("SuspendedIntervalExcluded",new{elapsedMs=elapsed,awakeMs=active});
         if(!clock.UserSessionPresent && !AgentHealthy)state=state with {Usage=state.Usage with {LastAccountedUntilUtc=state.Clock.EffectiveUtc}};
         else if(elapsed>0 && !suspended) {
-            var focused=browsers.Values.Where(v=>clock.Uptime-v.Tick<=3500 && v.Sample.Browser==agent?.ForegroundBrowser && v.Sample.Focused && !v.Sample.Idle).OrderByDescending(v=>v.Tick).FirstOrDefault();
+            var foreground=AgentHealthy&&agent is {Locked:false}
+                ? browsers.Values.Where(v=>clock.Uptime-v.Tick<=3500&&v.Sample.Browser==agent.ForegroundBrowser
+                    && (v.Sample.Focused||v.Sample.NetworkFocused&&v.Sample.LivePlaying)).OrderByDescending(v=>v.Tick).FirstOrDefault().Sample
+                : null;
+            bool watchingLive=foreground is {LivePlaying:true};
+            var activeBrowser=foreground is {Idle:false}||watchingLive?foreground:null;
             bool identityUnknown=agent is {IdentityPending:true,Locked:false,IdleSeconds:<60} && state.Policy.Groups.Any(g=>g.Enabled && RuleEngine.HasApplicationScope(g) && QuotaSchedules.HasQuota(g));
             bool embedded=EmbeddedBrowserClient.IsEmbedded(agent?.ForegroundBrowser);
-            bool browserUnknown=!embedded && AgentHealthy && agent is {Locked:false,IdleSeconds:<60,ForegroundBrowser:not null} && !browsers.Values.Any(v=>v.Sample.Browser==agent.ForegroundBrowser && clock.Uptime-v.Tick<=3500 && v.Sample.Focused) && state.Policy.Groups.Any(g=>g.Enabled && RuleEngine.HasWebsiteScope(g) && QuotaSchedules.HasQuota(g));
+            bool browserUnknown=!embedded && AgentHealthy && agent is {Locked:false,IdleSeconds:<60,ForegroundBrowser:not null} && foreground is null && state.Policy.Groups.Any(g=>g.Enabled && RuleEngine.HasWebsiteScope(g) && QuotaSchedules.HasQuota(g));
             bool iab=AgentHealthy&&embedded&&agent is {Locked:false};
             var visible=iab&&agent?.ForegroundBrowser==manualProofClient?ManualUrls():[];
             bool manualUnknown=iab&&!visible.IsEmpty&&(manual?.Observation!=ManualObservation.Confirmed||manual.Incomplete||clock.Uptime-manualPulseAt>3500);
@@ -220,13 +220,13 @@ public sealed class Authority:IDisposable {
             }
             bool known=AgentHealthy && active<4000 && !identityUnknown && !browserUnknown&&!manualUnknown;
             string reason=!AgentHealthy?"collector_heartbeat_stale":active>=4000?"service_iteration_delayed":identityUnknown?"application_identity_pending":browserUnknown?"browser_observation_missing":manualUnknown?"manual_view_observation_missing":"observations_resumed";
-            var context=new ActivityContext(agent?.ApplicationId,iab?null:ActiveDomain()){WebsiteUrl=iab?null:focused.Sample?.Url,WebsiteUrls=quotaUrls.IsEmpty?default:quotaUrls,NarrowBilibiliBrowseExceptions=FocusActive};
-            var slice=new UsageSlice(start,TimeSpan.FromMilliseconds(Math.Min(elapsed,31L*86400000)),context,SessionLocked:agent?.Locked??false,IdleAtStart:!visible.IsEmpty?TimeSpan.Zero:TimeSpan.FromSeconds(agent?.IdleSeconds??0),ObservationKnown:known){GapScopeKnown=manualUnknown&&AgentHealthy&&active<4000&&!identityUnknown};
+            var context=new ActivityContext(agent?.ApplicationId,iab?null:activeBrowser?.Domain){WebsiteUrl=iab?null:activeBrowser?.Url,WebsiteUrls=quotaUrls.IsEmpty?default:quotaUrls,NarrowBilibiliBrowseExceptions=FocusActive};
+            var slice=new UsageSlice(start,TimeSpan.FromMilliseconds(Math.Min(elapsed,31L*86400000)),context,SessionLocked:agent?.Locked??false,IdleAtStart:!visible.IsEmpty||watchingLive?TimeSpan.Zero:TimeSpan.FromSeconds(agent?.IdleSeconds??0),ObservationKnown:known){GapScopeKnown=manualUnknown&&AgentHealthy&&active<4000&&!identityUnknown};
             // Do not censor a newly installed, still-empty workspace or its first short agent startup interval.
             if(known || now-started>=5000 || state.Policy.Groups.Any(RuleEngine.HasScopedQuota)){
                 Gap(!known,start,slice.Duration,reason);
                 var approved=StudyVideos();
-                if(known && FocusActive && state.Clock.Trusted && focused.Sample is {FocusVersion:>=6,Video:{MarkedMixed:true} video,Url:{} address}
+                if(known && FocusActive && state.Clock.Trusted && activeBrowser is {FocusVersion:>=6,Video:{MarkedMixed:true} video,Url:{} address}
                     && BilibiliPlayback.StudyVideoKey(address)==video.Key && BilibiliPlayback.HasSearchSource(address))
                     approved=[..approved,video.Key];
                 state=state with {Usage=RuleEngine.Account(state.Policy,state.Usage,slice,studyVideos:approved.Length==0?null:approved.ToHashSet(StringComparer.Ordinal))};

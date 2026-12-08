@@ -28,6 +28,10 @@ public static partial class BilibiliPlayback {
         && (uri.IdnHost == "player.bilibili.com" || Hosts.Contains(uri.IdnHost)
             && Paths.Any(path => uri.AbsolutePath.StartsWith(path, StringComparison.OrdinalIgnoreCase)));
 
+    public static bool IsLiveRoom(string? address) => Uri.TryCreate(address, UriKind.Absolute, out var uri)
+        && uri.Scheme=="https" && uri.IsDefaultPort && uri.UserInfo.Length==0
+        && uri.IdnHost=="live.bilibili.com" && LiveRoomPath().IsMatch(uri.AbsolutePath);
+
     public static bool HasSiteScope(RuleGroup group) => group.Enabled && group.WebsiteMode == TargetMode.BlockSelected
         && group.WebsiteDomains.Any(pattern => pattern.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase)
                                              || pattern.Equals("*bilibili*", StringComparison.OrdinalIgnoreCase));
@@ -55,5 +59,8 @@ public static partial class BilibiliPlayback {
 
     [GeneratedRegex(@"^/(?:video/((?:BV[A-Za-z0-9]{10}|av[0-9]{1,18}))|bangumi/play/((?:ep|ss)[0-9]{1,18}))/?$", RegexOptions.CultureInvariant)]
     private static partial Regex CandidatePath();
+
+    [GeneratedRegex(@"^/[0-9]{1,18}/?$", RegexOptions.CultureInvariant)]
+    private static partial Regex LiveRoomPath();
 
 }

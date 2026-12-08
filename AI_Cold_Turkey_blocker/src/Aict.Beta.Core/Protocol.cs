@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="owned-browser-window-v41";public const string Release="0.27.2";}
+public static class ComponentVersion {public const string Revision="foreground-live-usage-v42";public const string Release="0.27.2";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
@@ -11,6 +11,7 @@ public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSe
 public sealed record AgentDiagnostics(int ProcessId,long Sequence,long UptimeMilliseconds,long LoopIntervalMilliseconds,long PreviousRoundTripMilliseconds,string IdentityStage,long IdentityPendingMilliseconds,long ForegroundMilliseconds=0,long GcPauseMilliseconds=0,long JournalFailures=0);
 public sealed record BrowserSample(string Browser,string ProfileId,string AppliedPlan,bool Focused,bool Idle,string? Domain,string? BlockedDomain=null) {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool NetworkFocused {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool LivePlaying {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? Url {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public int PatternVersion {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public int TransportVersion {get;init;}
@@ -47,6 +48,7 @@ public sealed record Request {
         ManualViewing?.ContinueFocus?.Validate();
         if(Browser?.StudyNavigation is {} studyUrl && (studyUrl.Length>512 || BilibiliPlayback.StudyVideoKey(studyUrl) is null&&YouTubeReview.NavigationKey(studyUrl) is null))throw new ArgumentException("无效的视频分类网址。");
         if(Browser is {} sample && (sample.FocusVersion is <0 or >8 || sample.ActiveTabId is <0 || sample.Video is {} video && sample.ActiveTabId!=video.TabId))throw new ArgumentException("前台标签页不一致。");
+        if(Browser is {LivePlaying:true} live && (live.ActiveTabId is null || !BilibiliPlayback.IsLiveRoom(live.Url)))throw new ArgumentException("直播播放样本与标签页不一致。");
         if((Command==Command.ManualViewingPulse)!=(ManualViewing is not null))throw new ArgumentException("观看采集请求字段无效。");
         if(ManualViewing?.Client is {} client && !EmbeddedBrowserClient.IsEmbedded(client))throw new ArgumentException("内置浏览器类型无效。");
         if(ManualViewing is {} m){if(!Enum.IsDefined(m.Observation)||m.VisibleUrls.IsDefault||m.VisibleUrls.Any(u=>u is null)||m.VisibleUrls.Length>8||m.CaptureAgeMs<0||m.CaptureAgeMs>86400000||m.UiAgeMs<0||m.AppliedPlan is null||m.Diagnostic is null||m.AppliedPlan.Length>64||m.AppliedPlan.Any(c=>!char.IsAsciiHexDigit(c))||m.RenderedKeys.IsDefault||m.RenderedKeys.Length>8||m.RenderedKeys.Any(k=>k is null||k.Length!=64||k.Any(c=>!char.IsAsciiHexDigit(c)))||m.Diagnostic.Length>100||m.Diagnostic.Any(c=>!char.IsAsciiLetterOrDigit(c)&&c!='_'))throw new ArgumentException("观看采集数据无效。");foreach(string manualUrl in m.VisibleUrls)_=WebsitePattern.WebUrl(manualUrl);if(m.Observation!=ManualObservation.Confirmed&&!m.VisibleUrls.IsEmpty)throw new ArgumentException("未确认的网页不能作为网址样本。");}

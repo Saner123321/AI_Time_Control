@@ -119,10 +119,13 @@ async function pulse(){
     const window=await chrome.windows.getLastFocused();
     const tabs=await chrome.tabs.query({active:true,lastFocusedWindow:true});
     const idle=await chrome.idle.queryState(60);
-    let domain=null,url=null,studyNavigation=null;
+    let domain=null,url=null,studyNavigation=null,liveRoom=null;
     try {
       const u=new URL(tabs[0]?.url || '');
-      if(['http:','https:'].includes(u.protocol) && !u.username && !u.password && u.href.length<=8192){domain=u.hostname;u.hash='';url=u.href;}
+      if(['http:','https:'].includes(u.protocol) && !u.username && !u.password && u.href.length<=8192){
+        domain=u.hostname;u.hash='';url=u.href;
+        if(u.origin==='https://live.bilibili.com')liveRoom=/^\/(\d{1,18})\/?$/.exec(u.pathname)?.[1];
+      }
       else if(u.href.split('#')[0]===chrome.runtime.getURL('gate.html')){
         const target=new URL(u.hash.slice(1));
         const youtube=youtubeVideoKey(target.href);
@@ -131,8 +134,13 @@ async function pulse(){
       }
     }catch{}
     const activeTabId=Number.isInteger(tabs[0]?.id)?tabs[0].id:null;
-    let video=null;
-    if(focusStatus && window.focused && activeTabId!==null && (domain==='bilibili.com' || domain?.endsWith('.bilibili.com'))){
+    let video=null,livePlaying=false;
+    if(liveRoom && activeTabId!==null){
+      try{
+        const room=await chrome.tabs.sendMessage(activeTabId,{type:'aict-live-playback'},{frameId:0});
+        livePlaying=room===liveRoom;
+      }catch{}
+    }else if(focusStatus && window.focused && activeTabId!==null && (domain==='bilibili.com' || domain?.endsWith('.bilibili.com'))){
       try{
         const snapshot=await chrome.tabs.sendMessage(activeTabId,{type:'aict-focus-snapshot',
           suppressPreview:focusStatus.mode==='Intervene',endsUtc:focusStatus.endsUtc},{frameId:0});
@@ -148,6 +156,7 @@ async function pulse(){
     const resume=continuation?.tabId===activeTabId && window.focused && tabs[0]?.url===expectedGate?continuation.request:null;
     connection.postMessage({browser:'Edge',profileId,appliedPlan:applied,focused:!!window.focused,idle:idle!=='active',
       domain,url,activeTabId,video,focusVersion:8,patternVersion:1,transportVersion:1,blockedDomain:attemptedDomain,
+      ...(livePlaying?{livePlaying:true}:{}),
       ...(resume?{continueFocus:resume}:{}),
       ...(studyNavigation?{studyNavigation}:{})});
     attemptedDomain=null;

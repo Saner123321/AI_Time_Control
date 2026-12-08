@@ -1,6 +1,26 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {buildRules} from '../browser-extension/beta/rules.js';
+test('the live-room observer reports visible fullscreen playback only while playing',()=>{
+  const player={paused:false,readyState:4,getBoundingClientRect:()=>({width:1000,height:600,right:1000,bottom:600,left:0,top:0})};
+  const document={fullscreenElement:{contains:node=>node===player},visibilityState:'visible',querySelectorAll:()=>[player]};
+  const location=new URL('https://live.bilibili.com/123456?live_from=test');
+  const manifest=JSON.parse(readFileSync(new URL('../browser-extension/beta/manifest.json',import.meta.url),'utf8'));
+  assert.ok(manifest.content_scripts.some(script=>script.matches.includes('https://live.bilibili.com/*')&&script.js.includes('focus-observer.js')));
+  let handle;
+  runInNewContext(readFileSync(new URL('../browser-extension/beta/focus-observer.js',import.meta.url),'utf8'),{
+    document,location,innerWidth:1000,innerHeight:600,addEventListener:()=>{},
+    chrome:{runtime:{id:'test',onMessage:{addListener:listener=>handle=listener}}}
+  });
+  const observe=()=>{let result;handle({type:'aict-live-playback'},{id:'test'},value=>result=value);return result;};
+  assert.equal(observe(),'123456');
+  player.paused=true;assert.equal(observe(),null);
+  player.paused=false;document.visibilityState='hidden';assert.equal(observe(),null);
+  document.visibilityState='visible';document.fullscreenElement=null;assert.equal(observe(),'123456');
+  location.pathname='/p/eden/area-tags';assert.equal(observe(),null);
+});
 test('actual worker clears previous blocks, confirms readback, and never acknowledges a failed update',async()=>{
   const saved={chrome:globalThis.chrome,setInterval:globalThis.setInterval,setTimeout:globalThis.setTimeout};
   let listener,pulse,statusListener,fail=false,session=[],writes=0,supported=()=>true;const messages=[];let scans=0,checks=0,scanWait;
@@ -13,6 +33,20 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     await import('../browser-extension/beta/worker.js?release-test');await new Promise(resolve=>setImmediate(resolve));
     await listener({ok:true,browserPlan:{fingerprint:'empty',required:false,groups:[{mode:'BlockSelected',domains:[],exceptions:[]}]}});
     assert.deepEqual(installed,[]);await pulse();assert.equal(messages.at(-1).appliedPlan,'empty');
+    activeUrl='https://live.bilibili.com/123456?live_from=test';
+    chrome.idle.queryState=async()=>'idle';
+    chrome.tabs.sendMessage=async(_tab,message,{frameId})=>{
+      assert.equal(message.type,'aict-live-playback');assert.equal(frameId,0);
+      return '123456';
+    };
+    await listener({ok:true,browserPlan:{fingerprint:'empty',required:false,groups:[]}});await pulse();
+    assert.equal(messages.at(-1).idle,true);
+    assert.equal(messages.at(-1).livePlaying,true);
+    chrome.tabs.sendMessage=async()=> '123';
+    await listener({ok:true,browserPlan:{fingerprint:'empty',required:false,groups:[]}});await pulse();
+    assert.equal(messages.at(-1).livePlaying,undefined);
+    activeUrl='https://example.com/';
+    chrome.idle.queryState=async()=>'active';
     let status;statusListener({type:'block-status',domain:'example.com'},{url:'chrome-extension://test/blocked.html'},r=>status=r);assert.deepEqual(status,{known:true,blocked:false,reasons:[]});
     await listener({ok:true,browserPlan:{fingerprint:'all',required:true,groups:[{mode:'AllowSelected',domains:[],exceptions:[]}]}});
     assert.equal(installed.length,2);await pulse();assert.equal(messages.at(-1).appliedPlan,'all');
