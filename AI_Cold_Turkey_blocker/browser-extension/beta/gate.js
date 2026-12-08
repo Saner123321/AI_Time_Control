@@ -75,7 +75,7 @@ async function check(){if(checking)return;checking=true;try{
   if(s?.reviewPending){
     document.getElementById('retry').hidden=true;
     document.getElementById('heading').textContent='正在判断这条视频…';
-    document.getElementById('state').textContent='正在读取 B 站公开标题和标签。';
+    document.getElementById('state').textContent='正在读取视频的公开资料。';
     renderReasons(document.getElementById('reasons'),[]);show('waiting');return;
   }
   if(!s?.known){renderReasons(document.getElementById('reasons'),[]);document.getElementById('state').textContent='组件尚未确认规则，暂不访问目标网站；请在软件中检查连接状态。';show('waiting');return;}
@@ -83,7 +83,7 @@ async function check(){if(checking)return;checking=true;try{
     document.getElementById('retry').hidden=true;
     renderReasons(document.getElementById('reasons'),[]);
     document.getElementById('heading').textContent='正在核对视频内容…';
-    document.getElementById('state').textContent='正在读取 B 站公开标题和标签。';
+    document.getElementById('state').textContent='正在读取视频的公开资料。';
     show('waiting');return;
   }
   renderReasons(document.getElementById('reasons'),s.blocked?s.reasons:[]);

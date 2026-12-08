@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="harness-browser-v38";public const string Release="0.27.0";}
+public static class ComponentVersion {public const string Revision="youtube-review-v39";public const string Release="0.27.0";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
@@ -44,8 +44,8 @@ public sealed record Request {
         Browser?.Video?.Validate();
         Browser?.ContinueFocus?.Validate();
         ManualViewing?.ContinueFocus?.Validate();
-        if(Browser?.StudyNavigation is {} studyUrl && (studyUrl.Length>512 || BilibiliPlayback.StudyVideoKey(studyUrl) is null))throw new ArgumentException("无效的学习资料确认网址。");
-        if(Browser is {} sample && (sample.FocusVersion is <0 or >7 || sample.ActiveTabId is <0 || sample.Video is {} video && sample.ActiveTabId!=video.TabId))throw new ArgumentException("前台标签页不一致。");
+        if(Browser?.StudyNavigation is {} studyUrl && (studyUrl.Length>512 || BilibiliPlayback.StudyVideoKey(studyUrl) is null&&YouTubeReview.NavigationKey(studyUrl) is null))throw new ArgumentException("无效的视频分类网址。");
+        if(Browser is {} sample && (sample.FocusVersion is <0 or >8 || sample.ActiveTabId is <0 || sample.Video is {} video && sample.ActiveTabId!=video.TabId))throw new ArgumentException("前台标签页不一致。");
         if((Command==Command.ManualViewingPulse)!=(ManualViewing is not null))throw new ArgumentException("观看采集请求字段无效。");
         if(ManualViewing?.Client is {} client && !EmbeddedBrowserClient.IsEmbedded(client))throw new ArgumentException("内置浏览器类型无效。");
         if(ManualViewing is {} m){if(!Enum.IsDefined(m.Observation)||m.VisibleUrls.IsDefault||m.VisibleUrls.Any(u=>u is null)||m.VisibleUrls.Length>8||m.CaptureAgeMs<0||m.CaptureAgeMs>86400000||m.UiAgeMs<0||m.AppliedPlan is null||m.Diagnostic is null||m.AppliedPlan.Length>64||m.AppliedPlan.Any(c=>!char.IsAsciiHexDigit(c))||m.RenderedKeys.IsDefault||m.RenderedKeys.Length>8||m.RenderedKeys.Any(k=>k is null||k.Length!=64||k.Any(c=>!char.IsAsciiHexDigit(c)))||m.Diagnostic.Length>100||m.Diagnostic.Any(c=>!char.IsAsciiLetterOrDigit(c)&&c!='_'))throw new ArgumentException("观看采集数据无效。");foreach(string manualUrl in m.VisibleUrls)_=WebsitePattern.WebUrl(manualUrl);if(m.Observation!=ManualObservation.Confirmed&&!m.VisibleUrls.IsEmpty)throw new ArgumentException("未确认的网页不能作为网址样本。");}
@@ -96,7 +96,10 @@ public sealed record WebGroup(Guid Id,TargetMode Mode,ImmutableArray<string> Dom
 public sealed record WebPlan(ImmutableArray<WebGroup> Groups,bool Required) {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReviewBilibili {get;init;}
-    public string Fingerprint=>PolicyJson.Sha256(ReviewBilibili?PolicyJson.Serialize(new{Groups,ReviewBilibili}):PolicyJson.Serialize(Groups));
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReviewYouTube {get;init;}
+    public string Fingerprint=>PolicyJson.Sha256(ReviewYouTube?PolicyJson.Serialize(new{Groups,ReviewBilibili,ReviewYouTube}):
+        ReviewBilibili?PolicyJson.Serialize(new{Groups,ReviewBilibili}):PolicyJson.Serialize(Groups));
 }
 public sealed record AllowGroup(string Id,ImmutableArray<ApplicationTarget> Applications);
 public sealed record AppPlan(ImmutableArray<ApplicationTarget> Denied,ImmutableArray<AllowGroup> Whitelists) {

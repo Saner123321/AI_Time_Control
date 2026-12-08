@@ -12,7 +12,7 @@
 
 ## 项目说明
 
-专注计划是 Windows 11 的应用与网站封锁工具，源码位于 [AI_Cold_Turkey_blocker](AI_Cold_Turkey_blocker)。源码包含 ChatGPT 和 DeepSeek Harness 内置浏览器的前台网页保护，以及 B 站视频投稿标题识别。已发布安装包的功能以对应发行说明为准。
+专注计划是 Windows 11 的应用与网站封锁工具，源码位于 [AI_Cold_Turkey_blocker](AI_Cold_Turkey_blocker)。源码包含 ChatGPT 和 DeepSeek Harness 内置浏览器的前台网页保护，以及 B 站和 YouTube 的视频分类。启用相应的网站限制规则后，浏览器扩展会在首次打开视频时显示标题、预测和分类选项。已发布安装包的功能以对应发行说明为准。
 
 支持应用与网站封锁、每周计划、倒计时和循环、每日或分段额度、网址通配符、例外备注与分组、使用记录及导出。规则收紧可立即生效，放宽按已有等待时间生效；等待期间原规则继续运行。
 

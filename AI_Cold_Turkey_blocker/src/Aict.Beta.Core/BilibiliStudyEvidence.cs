@@ -7,7 +7,7 @@ using Aict.Core;
 
 namespace Aict.Beta;
 
-public sealed record BilibiliStudyMetadata(string[] Titles,string[] Tags) {
+public sealed record VideoStudyMetadata(string[] Titles,string[] Tags) {
     public string? Title {get;init;}
 }
 public sealed record StudyReviewMetadata(string Key,string Baseline,string[] Titles,string[] Tags) {
@@ -16,7 +16,7 @@ public sealed record StudyReviewMetadata(string Key,string Baseline,string[] Tit
 }
 
 public static class BilibiliStudyEvidence {
-    static readonly HttpClient Client = new(new SocketsHttpHandler {
+    internal static readonly HttpClient MetadataClient = new(new SocketsHttpHandler {
         UseCookies=false,AllowAutoRedirect=false,ConnectCallback=Connect
     }) {
         Timeout=TimeSpan.FromSeconds(3),MaxResponseContentBufferSize=256*1024
@@ -46,11 +46,11 @@ public static class BilibiliStudyEvidence {
                 || ContainsAny(title,technicalTopics) && ContainsAny(title,ApplicationCues) && ContainsAny(title,DesignCues)));
     }
 
-    public static string Classify(BilibiliStudyMetadata metadata) => IsStudy(metadata.Titles,metadata.Tags)
+    public static string Classify(VideoStudyMetadata metadata) => IsStudy(metadata.Titles,metadata.Tags)
         ? "Study" : metadata.Titles.Concat(metadata.Tags).Any(text=>ContainsAny(text,Entertainment))
         ? "Entertainment" : "Unknown";
 
-    public static async Task<BilibiliStudyMetadata?> ReadMetadata(string key,CancellationToken stop=default) {
+    public static async Task<VideoStudyMetadata?> ReadMetadata(string key,CancellationToken stop=default) {
         if(BilibiliPlayback.StudyVideoKey("https://www.bilibili.com/video/"+key)!=key)return null;
         var tagTask=Read("x/tag/archive/tags","bvid="+key,stop);
         var view=await Read("x/web-interface/view","bvid="+key,stop);
@@ -123,7 +123,7 @@ public static class BilibiliStudyEvidence {
             using var request = new HttpRequestMessage(HttpMethod.Get,$"https://api.bilibili.com/{path}?{query}");
             request.Headers.UserAgent.ParseAdd("AICT/"+ComponentVersion.Release);
             request.Headers.Accept.ParseAdd("application/json");
-            using var response=await Client.SendAsync(request,stop);
+            using var response=await MetadataClient.SendAsync(request,stop);
             response.EnsureSuccessStatusCode();
             await using var stream=await response.Content.ReadAsStreamAsync(stop);
             using var json=await JsonDocument.ParseAsync(stream,new() {MaxDepth=24},stop);
@@ -137,17 +137,18 @@ public static class BilibiliStudyEvidence {
 
 }
 
-internal sealed class BilibiliStudyCatalog(Func<string,CancellationToken,Task<BilibiliStudyMetadata?>> lookup,CancellationToken stop) {
+internal sealed class VideoStudyCatalog(Func<string,CancellationToken,Task<VideoStudyMetadata?>> lookup,
+    Func<VideoStudyMetadata,string> classify,CancellationToken stop) {
     const long LifetimeMs=60*60*1000, RetryMs=30*1000;
-    sealed record Entry(long Started,Task<BilibiliStudyMetadata?> Result);
+    sealed record Entry(long Started,Task<VideoStudyMetadata?> Result);
     readonly Dictionary<string,Entry> entries = new(StringComparer.Ordinal);
     long lastStart = -1000;
 
     static bool Fresh(Entry entry,long now) => now-entry.Started<
         (entry.Result.IsCompletedSuccessfully && entry.Result.Result is not null ? LifetimeMs : RetryMs);
 
-    public string? Observe(string? address,long now) {
-        if(BilibiliPlayback.StudyVideoKey(address) is not {} key)return null;
+    public string? Observe(string? key,long now) {
+        if(key is null)return null;
         if(entries.TryGetValue(key,out var entry) && Fresh(entry,now))
             return !entry.Result.IsCompleted ? key : null;
         if(now-lastStart<750 || entries.Values.Count(item=>!item.Result.IsCompleted)>=2)return key;
@@ -161,15 +162,15 @@ internal sealed class BilibiliStudyCatalog(Func<string,CancellationToken,Task<Bi
         return result.IsCompleted ? null : key;
     }
 
-    BilibiliStudyMetadata? Metadata(Entry entry,long now)=>entry.Result.IsCompletedSuccessfully && Fresh(entry,now) ? entry.Result.Result : null;
-    public string[] Approved(long now)=>entries.Where(pair=>Metadata(pair.Value,now) is {} m && BilibiliStudyEvidence.IsStudy(m.Titles,m.Tags))
+    VideoStudyMetadata? Metadata(Entry entry,long now)=>entry.Result.IsCompletedSuccessfully && Fresh(entry,now) ? entry.Result.Result : null;
+    public string[] Approved(long now)=>entries.Where(pair=>Metadata(pair.Value,now) is {} m && classify(m)=="Study")
         .Select(pair=>pair.Key).Order(StringComparer.Ordinal).ToArray();
-    BilibiliStudyMetadata? Find(string key,long now)=>entries.TryGetValue(key,out var entry)?Metadata(entry,now):null;
+    VideoStudyMetadata? Find(string key,long now)=>entries.TryGetValue(key,out var entry)?Metadata(entry,now):null;
     public string? Title(string key,long now)=>Find(key,now)?.Title;
-    public StudyReviewMetadata? Review(string? address,long now){
-        if(BilibiliPlayback.StudyVideoKey(address) is not {} key)return null;
+    public StudyReviewMetadata? Review(string? key,long now){
+        if(key is null)return null;
         var metadata=Find(key,now);
-        return metadata is null ? null : new(key,BilibiliStudyEvidence.Classify(metadata),
+        return metadata is null ? null : new(key,classify(metadata),
             metadata.Titles.Take(8).Select(title=>title[..Math.Min(250,title.Length)]).ToArray(),
             metadata.Tags.Take(20).Select(tag=>tag[..Math.Min(60,tag.Length)]).ToArray()){
                 Title=metadata.Title is {} title?title[..Math.Min(250,title.Length)]:null

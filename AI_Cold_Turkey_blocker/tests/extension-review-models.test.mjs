@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {reviewReport} from '../browser-extension/beta/review-models.js';
 import {navigationRules} from '../browser-extension/beta/navigation.js';
+import {youtubeVideoKey} from '../browser-extension/beta/rules.js';
 
 test('similar examples grow in coverage and accuracy is calculated only from pre-label outcomes',()=>{
   const item=(label,title,predictions={rules:'Unknown',similar:'Unknown'})=>({label,metadata:{title},predictions});
@@ -24,6 +25,31 @@ test('similar examples grow in coverage and accuracy is calculated only from pre
   assert.equal(reviewReport({titles:[target.title]},samples).predictions.similar,'Unknown');
   const oldExamples=samples.map(row=>({...row,metadata:{titles:[row.metadata.title]}}));
   assert.equal(reviewReport(target,oldExamples).predictions.similar,'Unknown');
+});
+
+test('YouTube watch, Shorts, live, embed and share links use one case-sensitive review key',()=>{
+  const id='M7lc1UVf-VE';
+  const allowed=[
+    'https://www.youtube.com/watch?v='+id,
+    'https://m.youtube.com/watch?list=fixture&v='+id+'&t=1',
+    'https://www.youtube.com/shorts/'+id,
+    'https://youtube.com/live/'+id,
+    'https://www.youtube-nocookie.com/embed/'+id,
+    'https://youtu.be/'+id+'?si=fixture',
+  ];
+  const unrelated=[
+    'https://www.youtube.com/results?search_query='+id,
+    'https://www.youtube.com/playlist?list='+id,
+    'https://www.youtube.com/watch?v='+id+'extra',
+    'https://www.youtube.com.evil.test/watch?v='+id,
+    'https://evil.test/?url=https://www.youtube.com/watch?v='+id,
+  ];
+  const rules=navigationRules({reviewYouTube:true,groups:[]},'chrome-extension://fixture/gate.html');
+  const intercepted=address=>rules.some(r=>new RegExp(r.condition.regexFilter,'i').test(address));
+  for(const address of allowed){assert.equal(youtubeVideoKey(address),'yt:'+id);assert.equal(intercepted(address),true);}
+  for(const address of unrelated){assert.equal(youtubeVideoKey(address),null);assert.equal(intercepted(address),false);}
+  assert.notEqual(youtubeVideoKey(allowed[0].replace(id,id.toLowerCase())),youtubeVideoKey(allowed[0]));
+  assert.ok(rules.every(r=>r.condition.resourceTypes.length===1&&r.condition.resourceTypes[0]==='main_frame'));
 });
 
 test('classification gate applies to video playback even with no quota block, and leaves other pages alone',()=>{

@@ -1,4 +1,4 @@
-import {denies, normalized, studyKey, isSearchedVideo} from './rules.js';
+import {denies, normalized, studyKey, isSearchedVideo, youtubeVideoKey} from './rules.js';
 import {blockingReasons} from './reasons.js';
 import {NetworkRecovery} from './network-recovery.js';
 import {navigationRules,FAST_ALLOW_ID} from './navigation.js';
@@ -18,6 +18,9 @@ function finishContinuation(accepted){
 }
 const reviewTabs=new Map();
 const reviewStorageKey='aictVideoReviews';
+const videoKey=url=>studyKey(url)??youtubeVideoKey(url);
+const isYouTube=key=>key?.startsWith('yt:')===true;
+const reviewEnabled=key=>!!key&&(isYouTube(key)?plan.reviewYouTube:plan.reviewBilibili);
 async function recordedReviews(){
   if(reviewRecords===null){
     const saved=(await chrome.storage.local.get(reviewStorageKey))[reviewStorageKey];
@@ -104,9 +107,11 @@ async function pulse(){
     try {
       const u=new URL(tabs[0]?.url || '');
       if(['http:','https:'].includes(u.protocol) && !u.username && !u.password && u.href.length<=8192){domain=u.hostname;u.hash='';url=u.href;}
-      else if(focusStatus && u.href.split('#')[0]===chrome.runtime.getURL('gate.html')){
+      else if(u.href.split('#')[0]===chrome.runtime.getURL('gate.html')){
         const target=new URL(u.hash.slice(1));
-        if(studyKey(target.href))studyNavigation=target.origin+target.pathname;
+        const youtube=youtubeVideoKey(target.href);
+        if(plan.reviewYouTube&&youtube)studyNavigation='https://www.youtube.com/watch?v='+youtube.slice(3);
+        else if(focusStatus&&studyKey(target.href))studyNavigation=target.origin+target.pathname;
       }
     }catch{}
     const activeTabId=Number.isInteger(tabs[0]?.id)?tabs[0].id:null;
@@ -126,29 +131,40 @@ async function pulse(){
     const expectedGate=continuation&&chrome.runtime.getURL('gate.html')+'#'+continuation.request.url;
     const resume=continuation?.tabId===activeTabId && window.focused && tabs[0]?.url===expectedGate?continuation.request:null;
     connection.postMessage({browser:'Edge',profileId,appliedPlan:applied,focused:!!window.focused,idle:idle!=='active',
-      domain,url,activeTabId,video,focusVersion:7,patternVersion:1,transportVersion:1,blockedDomain:attemptedDomain,
+      domain,url,activeTabId,video,focusVersion:8,patternVersion:1,transportVersion:1,blockedDomain:attemptedDomain,
       ...(resume?{continueFocus:resume}:{}),
       ...(studyNavigation?{studyNavigation}:{})});
     attemptedDomain=null;
   }catch(e){if(port===connection)pending=false;}
 }
+const redirecting=new Map();
 async function protect(tab){
   try {const u=new URL(tab.url || '');if(!['http:','https:'].includes(u.protocol))return;
     const visitPlan=planForVisit(u.href,plan);
-    if(denies(visitPlan,u.href)){
-    attemptedDomain=u.hostname;
-    const page=studyKey(u.href)||pauseFor(u.href,visitPlan)?'gate.html#'+u.href:'blocked.html#'+encodeURIComponent(u.href);
-    await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL(page)});
-  }}catch{}
+    const denied=denies(visitPlan,u.href);
+    const youtube=plan.reviewYouTube?youtubeVideoKey(u.href):null;
+    const unreviewed=youtube&&!reviewRecords?.some(row=>row.key===youtube);
+    if(!denied&&!unreviewed)return;
+    if(denied)attemptedDomain=u.hostname;
+    const page=videoKey(u.href)||pauseFor(u.href,visitPlan)?'gate.html#'+u.href:'blocked.html#'+encodeURIComponent(u.href);
+    if(redirecting.get(tab.id)===u.href)return;
+    redirecting.set(tab.id,u.href);
+    try{await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL(page)});}
+    finally{if(redirecting.get(tab.id)===u.href)redirecting.delete(tab.id);}
+  }catch{}
 }
 async function blockExistingTabs(){for(const tab of await chrome.tabs.query({}))await protect(tab);}
-chrome.tabs.onUpdated.addListener((id,change,tab)=>{if(change.url){recovery.navigated(id,change.url);void protect(tab);if(focusStatus && tab.active)requestPulse();}});
+chrome.tabs.onUpdated.addListener((id,change,tab)=>{if(change.url){recovery.navigated(id,change.url);void protect({...tab,url:change.url});if((focusStatus||plan.reviewYouTube)&&tab.active)requestPulse();}});
 chrome.tabs.onRemoved?.addListener(id=>{recovery.forget(id);reviewTabs.delete(id);});
 function requestPulse(){urgent=true;void pulse();}
 chrome.windows.onFocusChanged?.addListener(requestPulse);
 chrome.tabs.onActivated?.addListener(requestPulse);
 chrome.webNavigation?.onErrorOccurred.addListener(e=>{recovery.error(e);requestPulse();});
 chrome.webNavigation?.onCompleted.addListener(e=>{if(e.frameId===0)recovery.forget(e.tabId);});
+chrome.webNavigation?.onHistoryStateUpdated?.addListener(e=>{
+  if(e.frameId!==0||!plan.reviewYouTube||!youtubeVideoKey(e.url))return;
+  void chrome.tabs.get(e.tabId).then(tab=>{if(tab.url===e.url)return protect(tab);}).catch(()=>{});
+});
 chrome.action.onClicked.addListener(()=>chrome.tabs.create({url:chrome.runtime.getURL('blocked.html')}));
 function focusReturn(url){
   const guard=plan.groups.find(g=>g.id==='4bf12943-7945-4252-88f0-82242cfcd1ce');
@@ -178,15 +194,17 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     const address=sender.url??'';
     if(sender.id!==chrome.runtime.id || sender.frameId!==0 || !labels.includes(message.label)
         || address.split('#')[0]!==chrome.runtime.getURL('gate.html')){reply({saved:false});return false;}
-    const key=studyKey(address.slice(address.indexOf('#')+1));
+    const key=videoKey(address.slice(address.indexOf('#')+1));
     serial(async()=>{
-      if(!key || key!==message.key || !plan.reviewBilibili)return {saved:false};
+      if(key!==message.key || !reviewEnabled(key))return {saved:false};
       const shown=reviewTabs.get(sender.tab?.id);
       if(shown?.key!==key || !shown.report)return {saved:false};
       const records=await recordedReviews();
       if(records.some(row=>row.key===key))return {saved:true};
-      const next=[...records,{key,atUtc:new Date().toISOString(),label:message.label,metadata:shown.metadata,
-        predictions:shown.report.predictions,task:focusStatus?.task||null}].slice(-500);
+      const entry={key,atUtc:new Date().toISOString(),label:message.label,metadata:shown.metadata,
+        predictions:shown.report.predictions,task:isYouTube(key)?null:focusStatus?.task||null};
+      const sameSite=row=>isYouTube(row.key)===isYouTube(key);
+      const next=[...records.filter(row=>!sameSite(row)),...[...records.filter(sameSite),entry].slice(-500)];
       await chrome.storage.local.set({[reviewStorageKey]:next});
       reviewRecords=next;
       return {saved:true};
@@ -198,9 +216,9 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   serial(async()=>{
     const u=new URL(message.url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>8192)throw Error('网址格式无效');u.hash='';
     if(!port||!applied)return {known:false};
-    const video=studyKey(u.href);
+    const video=videoKey(u.href);
     const metadata=studyReview?.key===video?studyReview:null;
-    const records=video&&plan.reviewBilibili?await recordedReviews():[];
+    const records=reviewEnabled(video)?await recordedReviews():[];
     const recordIndex=records.findIndex(row=>row.key===video);
     const previous=records[recordIndex];
     if(metadata?.title && previous && previous.metadata?.title!==metadata.title){
@@ -212,7 +230,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       }catch{}
     }
     const title=videoTitleFor(metadata?.title?metadata:previous?.metadata);
-    if(video&&plan.reviewBilibili){
+    if(reviewEnabled(video)){
       if(!previous){
         let shown=reviewTabs.get(sender.tab.id);
         if(shown?.key!==video){
@@ -222,7 +240,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
         if(!shown.report || (!shown.metadata?.title && metadata?.title)){
           if(!metadata&&Date.now()-shown.started<4000)return {known:true,reviewPending:true,...title};
           shown.metadata=metadata;
-          shown.report=reviewReport(metadata,records);
+          shown.report=reviewReport(metadata,records.filter(row=>isYouTube(row.key)===isYouTube(video)));
         }
         return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},...title};
       }

@@ -10,17 +10,20 @@ public sealed class Authority:IDisposable {
     readonly Dictionary<string,(BrowserSample Sample,long Tick,long AwakeTick)> browsers=[];readonly BrowserReadinessTracker networkReadiness=new();ImmutableArray<BrowserNetworkState> networkStates=[];
     readonly AdaptiveFocus focus=new();
     readonly Func<RewardWindows?> rewardWindows;
-    readonly BilibiliStudyCatalog? study;
+    readonly VideoStudyCatalog? study;
+    readonly VideoStudyCatalog youtube;
     ManualViewingSample? manual;long manualPulseAt=-100000,manualProofAt=-100000;ImmutableArray<string> manualUrls=[];bool manualProtected;string manualDiagnostic="";
     string? manualProofClient;
     readonly DateTimeOffset? trialEndsUtc;readonly bool restrictApplicationAllowlist;readonly ActivityCounter[]? legacyHistory;
     bool TrialExpired=>trialEndsUtc is {} end && (clock.UtcNow>=end || state.Clock.EffectiveUtc>=end);
     string? storageFault,appFault,verifiedApp,webFault,publishedWeb;ImmutableArray<string> actualDenied=[];int actualAllow;bool firewallClosed,gateConfirmed;
     public Authority(StateRepository repository,IClock clock,IEnumerable<string> essentialIds,Action<string,object>? log=null,Action<ActivityFrame>? recordActivity=null,DateTimeOffset? trialEndsUtc=null,bool restrictApplicationAllowlist=false,IEnumerable<ActivityCounter>? legacyActivity=null,
-        Func<string,CancellationToken,Task<BilibiliStudyMetadata?>>? studyLookup=null,CancellationToken studyStop=default,
-        RewardWindows? rewardWindows=null,Func<RewardWindows?>? rewardConfiguration=null) {
+        Func<string,CancellationToken,Task<VideoStudyMetadata?>>? studyLookup=null,CancellationToken studyStop=default,
+        RewardWindows? rewardWindows=null,Func<RewardWindows?>? rewardConfiguration=null,
+        Func<string,CancellationToken,Task<VideoStudyMetadata?>>? youtubeLookup=null) {
         this.rewardWindows=rewardConfiguration??(()=>rewardWindows);
-        if(studyLookup is not null)study=new(studyLookup,studyStop);
+        if(studyLookup is not null)study=new(studyLookup,BilibiliStudyEvidence.Classify,studyStop);
+        youtube=new(youtubeLookup??YouTubeReview.ReadMetadata,YouTubeReview.Classify,studyStop);
         this.trialEndsUtc=trialEndsUtc;this.restrictApplicationAllowlist=restrictApplicationAllowlist;legacyHistory=legacyActivity?.ToArray();
         this.repository=repository;this.clock=clock;essentials=essentialIds.ToHashSet(StringComparer.Ordinal);this.log=log;this.recordActivity=recordActivity;var saved=repository.Read();revision=saved.Revision;state=saved.Snapshot;lastTick=clock.Uptime;lastAwake=clock.AwakeMilliseconds;lastPersist=lastTick;started=lastTick;
         bool restartCharged=false;var savedTime=state.Clock.EffectiveUtc;
@@ -90,7 +93,7 @@ public sealed class Authority:IDisposable {
         string task=AdaptiveFocus.TaskKey(state.Focus!.Task);
         return approved.Where(key=>!labels.Any(label=>label.TaskKey==task && label.VideoKey==key && label.Feedback==FocusFeedback.Distracting)).ToArray();
     }
-    string? CheckStudy(string? url)=>FocusActive && state.Clock.Trusted ? study?.Observe(url,clock.AwakeMilliseconds) : null;
+    string? CheckStudy(string? url)=>FocusActive && state.Clock.Trusted ? study?.Observe(BilibiliPlayback.StudyVideoKey(url),clock.AwakeMilliseconds) : null;
     bool HasRemainingBilibiliQuota(RewardBridgeStatus? reward=null){
         if(storageFault is not null || !state.Clock.Trusted || state.Focus is not {} session
             || !AdaptiveFocus.Locked(session,state.Clock.Reading))return false;
@@ -115,7 +118,10 @@ public sealed class Authority:IDisposable {
                 : group).ToImmutableArray()};
         }
         var extra=AdaptiveFocus.ExtraGroups(state,basis,TrialExpired,approved,HasRemainingBilibiliQuota(reward));
-        return (extra.IsEmpty ? basis : new(basis.Groups.AddRange(extra),true)) with {ReviewBilibili=FocusActive};
+        return (extra.IsEmpty ? basis : new(basis.Groups.AddRange(extra),true)) with {
+            ReviewBilibili=FocusActive,
+            ReviewYouTube=!TrialExpired&&!state.UninstallReady&&state.Policy.Groups.Any(YouTubeReview.HasSiteScope)
+        };
     }
     FocusContinuationResult ConfirmContinuation(FocusContinuation request,bool foreground){
         bool allowed=foreground && state.Focus is not null
@@ -304,7 +310,8 @@ public sealed class Authority:IDisposable {
                     Trace("FocusBrowserReady",new{browser=b.Browser,focusVersion=b.FocusVersion});
                 browsers[b.Browser+":"+b.ProfileId]=(b,clock.Uptime,clock.AwakeMilliseconds);foreach(string key in browsers.Where(v=>clock.AwakeMilliseconds-v.Value.AwakeTick>BrowserReadinessTracker.LeaseMs).Select(v=>v.Key).ToArray())browsers.Remove(key);
                 string? checking=null;
-                if(b.Focused && AgentHealthy && agent is {Locked:false} && agent.ForegroundBrowser==b.Browser){
+                bool inForeground=b.Focused&&AgentHealthy&&agent is {Locked:false}&&agent.ForegroundBrowser==b.Browser;
+                if(inForeground){
                     if(!b.Idle || b.Video?.Playing==true){
                         checking=CheckStudy(b.StudyNavigation ?? b.Url);
                         FocusObservation(b.Browser+":"+b.ProfileId+":"+b.ActiveTabId,b.Url,b.Video);
@@ -314,9 +321,15 @@ public sealed class Authority:IDisposable {
                 var continued=b.ContinueFocus is {} confirmation ? ConfirmContinuation(confirmation,
                     b.Focused && AgentHealthy && agent is {Locked:false} && agent.ForegroundBrowser==b.Browser) : null;
                 var web=EffectiveWeb();
+                var youtubeKey=web.ReviewYouTube?YouTubeReview.NavigationKey(b.StudyNavigation):null;
+                if(inForeground&&youtubeKey!=null)checking=youtube.Observe(youtubeKey,clock.AwakeMilliseconds);
+                var metadata=b.Focused
+                    ? youtubeKey!=null?youtube.Review(youtubeKey,clock.AwakeMilliseconds)
+                        : FocusActive?study?.Review(BilibiliPlayback.StudyVideoKey(b.StudyNavigation),clock.AwakeMilliseconds):null
+                    : null;
                 if(b.BlockedDomain is {} denied && web.Groups.Any(g=>Plans.Denies(g,denied)))log?.Invoke("WebsiteNavigationDenied",new{browser=b.Browser,domain=PolicyValidation.Domain(denied)});
                 return new(true,"OK","浏览器计划",BrowserPlan:web,BrowserNetwork:networkStates.FirstOrDefault(n=>n.Browser==b.Browser)){
-                    Focus=CurrentFocus(),StudyCheckKey=checking,StudyReview=FocusActive&&b.Focused?study?.Review(b.StudyNavigation,clock.AwakeMilliseconds):null,
+                    Focus=CurrentFocus(),StudyCheckKey=checking,StudyReview=metadata,
                     FocusContinued=continued};
             }
             if(request.FocusTask is {} focusTask)return UpdateFocusTask(focusTask);

@@ -22,12 +22,13 @@ namespace Aict.Core.Tests;
         WebsiteMode=TargetMode.BlockSelected,WebsiteDomains=["*bilibili*","*youtube*"],WebsiteExceptions=["*search*","*favlist*","*space*", "www.bilibili.com/video/"+First]};
 
     static (Authority Server,string Database) Open(Clock clock,RuleGroup rule,FocusSession? legacy=null,
-        Func<string,CancellationToken,Task<BilibiliStudyMetadata?>>? studyLookup=null) {
+        Func<string,CancellationToken,Task<VideoStudyMetadata?>>? studyLookup=null,
+        Func<string,CancellationToken,Task<VideoStudyMetadata?>>? youtubeLookup=null) {
         string dir = Path.Combine(Environment.GetEnvironmentVariable("AICT_TEST_ROOT") ?? Path.GetTempPath(),"focus-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir,"engine.sqlite");
         var state = Authority.Initial(clock) with {Policy=new() {Groups=[rule],ChangeDelay=TimeSpan.Zero},Focus=legacy};
-        return (new(StateRepository.CreateNew(file,state),clock,[],studyLookup:studyLookup),file);
+        return (new(StateRepository.CreateNew(file,state),clock,[],studyLookup:studyLookup,youtubeLookup:youtubeLookup),file);
     }
 
     static async Task<FocusStatus> SetTask(Authority server, string task="查 Excel XLOOKUP") {
@@ -48,6 +49,28 @@ namespace Aict.Core.Tests;
     static bool Denied(WebPlan plan,string url) => plan.Groups.Any(group=>Plans.Denies(group,url));
 
     static FocusSession Paused(Clock clock)=>new(Guid.NewGuid(),"","https://study.invalid/",FocusMode.Intervene,null,5,clock.UtcNow.AddMinutes(5));
+
+    [TestMethod] public async Task YouTubeReviewWorksWithoutBilibiliAndPreservesExistingBlocks(){
+        const string address="https://www.youtube.com/watch?v=M7lc1UVf-VE";
+        var clock=new Clock();
+        string? key=null;
+        using var server=Open(clock,SiteRule(true) with {WebsiteDomains=["youtube.com"]},youtubeLookup:(id,_)=>{
+            key=id;
+            return Task.FromResult<VideoStudyMetadata?>(new(["Excel tutorials"],[]){Title="Excel tutorials"});
+        }).Server;
+        await server.Handle(new(){Command=Command.AgentPulse,Agent=new(null,false,0,"Edge")},true);
+        var response=await server.Handle(new(){Command=Command.BrowserPulse,
+            Browser=new("Edge",Profile,"",true,false,null){PatternVersion=1,FocusVersion=8,StudyNavigation=address}},true);
+        Assert.IsTrue(response.Ok,response.Message);
+        Assert.IsTrue(response.BrowserPlan!.ReviewYouTube);
+        Assert.IsFalse(response.BrowserPlan.ReviewBilibili);
+        Assert.AreEqual("yt:M7lc1UVf-VE",key);
+        Assert.AreEqual("Excel tutorials",response.StudyReview!.Title);
+        Assert.AreEqual("Study",response.StudyReview.Baseline);
+        Assert.IsTrue(Denied(response.BrowserPlan,address));
+        Assert.IsNull(YouTubeReview.NavigationKey(address+"&list=fixture"));
+        Assert.IsNull(YouTubeReview.NavigationKey(address.Replace("youtube.com","youtube.com.evil.test")));
+    }
 
     [TestMethod] public async Task ContinueClearsOnlyTheAdaptivePauseAndPlaybackStillConsumesQuota(){
         var clock=new Clock();
@@ -202,9 +225,9 @@ namespace Aict.Core.Tests;
 
     [TestMethod] public async Task VerifiedStudyPassesAnExhaustedQuotaButRespectsHardSchedule() {
         var clock=new Clock();
-        var approval=new TaskCompletionSource<BilibiliStudyMetadata?>();
+        var approval=new TaskCompletionSource<VideoStudyMetadata?>();
         var rule=SiteRule() with {DailyQuota=TimeSpan.FromSeconds(1),WebsiteExceptions=["*favlist*"]};
-        var (server,_)=Open(clock,rule,studyLookup:(key,_)=>key==First?approval.Task:Task.FromResult<BilibiliStudyMetadata?>(new(["游戏搞笑名场面"],["实况"])));
+        var (server,_)=Open(clock,rule,studyLookup:(key,_)=>key==First?approval.Task:Task.FromResult<VideoStudyMetadata?>(new(["游戏搞笑名场面"],["实况"])));
         using var owned=server;
         await Sample(server,Url(Second),"游戏搞笑名场面");
         clock.Uptime=1000;

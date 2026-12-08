@@ -73,7 +73,7 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     await listener({ok:true,focus:{mode:'Intervene'},browserPlan:{fingerprint:'review-allowed',reviewBilibili:true,required:true,groups:[]}});
     await pulse();
     assert.equal(messages.at(-1).video.markedMixed,true);
-    assert.equal(messages.at(-1).focusVersion,7);
+    assert.equal(messages.at(-1).focusVersion,8);
     activeUrl=activeUrl.replace('o8n','O8n');
     await listener({ok:true,focus:{mode:'Intervene'},browserPlan:{fingerprint:'review-allowed',reviewBilibili:true,required:true,groups:[]}});
     await pulse();
@@ -91,6 +91,26 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.deepEqual(await continued,{accepted:true});
     await listener({ok:true,browserPlan:{...checkpoint,fingerprint:'overlap-hard',groups:[...checkpoint.groups,bili]}});
     assert.equal((await gate(study)).pauseUntilUtc,null,'another denying rule hides the continue button');
+    const youtubeKey='yt:M7lc1UVf-VE';
+    const youtube='https://www.youtube.com/watch?v=M7lc1UVf-VE&list=fixture';
+    const ytPlan={fingerprint:'youtube',reviewYouTube:true,groups:[{mode:'BlockSelected',domains:['youtube.com'],exceptions:[],reasons:['QuotaExhausted']}]};
+    activeUrl='chrome-extension://test/gate.html#'+youtube;
+    await listener({ok:true,browserPlan:ytPlan});
+    await pulse();
+    assert.equal(messages.at(-1).studyNavigation,'https://www.youtube.com/watch?v=M7lc1UVf-VE');
+    assert.equal((await gate(youtube)).reviewPending,true);
+    await listener({ok:true,browserPlan:ytPlan,studyReview:{key:youtubeKey,title:'Excel tutorial',baseline:'Study'}});
+    const youtubeReview=await gate(youtube);
+    assert.equal(youtubeReview.reviewRequired,true);
+    assert.equal(youtubeReview.videoTitle,'Excel tutorial');
+    assert.equal(youtubeReview.review.metrics.rules.total,0,'Bilibili feedback is not counted in YouTube accuracy');
+    const labelYouTube=new Promise(resolve=>assert.equal(statusListener({type:'aict-video-label',key:youtubeKey,label:'Study'},
+      {id:'test',frameId:0,url:activeUrl,tab:{id:1}},resolve),true));
+    assert.deepEqual(await labelYouTube,{saved:true});
+    assert.equal(savedRecords.length,2);
+    assert.equal((await gate(youtube)).blocked,true,'categorizing a YouTube video cannot bypass quota');
+    await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'youtube-allowed',groups:[]}});
+    assert.equal((await gate('https://youtu.be/M7lc1UVf-VE')).blocked,false);
     activeUrl='https://example.com/';
     await listener({ok:true,browserPlan:{fingerprint:'overlap',required:true,groups:[{mode:'BlockSelected',domains:['*example*'],exceptions:['example.com/allowed']},{mode:'BlockSelected',domains:['example.com/allowed'],exceptions:[]}]}});
     assert.deepEqual(session,[]);assert.equal((await gate('https://example.com/allowed')).blocked,true);

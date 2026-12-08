@@ -21,6 +21,22 @@ export function studyKey(address) {
     return /^\/video\/(BV[A-Za-z0-9]{10})\/?$/.exec(u.pathname)?.[1]??null;
   } catch {return null;}
 }
+export function youtubeVideoKey(address) {
+  try{
+    const u=new URL(address);
+    if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.port)return null;
+    const host=u.hostname.replace(/\.$/,'');
+    let id;
+    if(host==='youtu.be')id=/^\/([A-Za-z0-9_-]{11})\/?$/.exec(u.pathname)?.[1];
+    else if(['youtube.com','www.youtube.com','m.youtube.com'].includes(host)){
+      id=/^\/watch\/?$/.test(u.pathname)?u.searchParams.get('v'):
+        /^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{11})\/?$/.exec(u.pathname)?.[1];
+    }else if(['youtube-nocookie.com','www.youtube-nocookie.com'].includes(host)){
+      id=/^\/embed\/([A-Za-z0-9_-]{11})\/?$/.exec(u.pathname)?.[1];
+    }
+    return typeof id==='string'&&/^[A-Za-z0-9_-]{11}$/.test(id)?'yt:'+id:null;
+  }catch{return null;}
+}
 export function isSearchedVideo(address){
   return !!studyKey(address) && new URL(address).search.slice(1).split('&')
     .some(parameter=>parameter.startsWith('spm_id_from=333.337.search-card.'));
