@@ -21,6 +21,10 @@ try{
   const ws=(await cdp('Target.attachToTarget',{targetId:worker.targetId,flatten:true})).sessionId;
   const run=async(expression,session=ws)=>(await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true},session));
   let ready=false;for(let i=0;i<40;i++){ready=(await run('typeof globalThis.__listeners?.[0]==="function"')).result?.value===true;if(ready)break;await sleep(50);}if(!ready)throw Error('Test native bridge listener did not initialize');
+  const reviewPlan={groups:[],fingerprint:'video-review',required:true,reviewBilibili:true,reviewYouTube:true};
+  const reviewRules=await run('(async()=>{await __listeners[0]({ok:true,browserPlan:'+JSON.stringify(reviewPlan)+'});return (await chrome.declarativeNetRequest.getDynamicRules()).map(rule=>rule.id);})()');
+  if(JSON.stringify(reviewRules.result?.value?.sort())!==JSON.stringify([900,901,902,903,904]))throw Error('Chromium did not accept the video classification redirects');
+  result.cases.push({videoClassificationRedirects:reviewRules.result.value});
   async function plan(groups,key){const p={groups,fingerprint:key,required:groups.length>0};const r=await run(`(async()=>{globalThis.__plan=${JSON.stringify(p)};await __listeners[0]({ok:true,browserPlan:__plan,browserNetwork:globalThis.__network});return await chrome.declarativeNetRequest.getDynamicRules();})()`);if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));}
   const page=(await cdp('Target.createTarget',{url:'about:blank'})).targetId,ps=(await cdp('Target.attachToTarget',{targetId:page,flatten:true})).sessionId;
   await cdp('Page.enable',{},ps);

@@ -111,6 +111,13 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.equal((await gate(youtube)).blocked,true,'categorizing a YouTube video cannot bypass quota');
     await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'youtube-allowed',groups:[]}});
     assert.equal((await gate('https://youtu.be/M7lc1UVf-VE')).blocked,false);
+    supported=regex=>!regex.includes('youtube')&&!regex.includes('youtu');
+    await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'optional-review-regex',groups:[{mode:'BlockSelected',domains:['example.com'],exceptions:[]}]}});
+    await pulse();
+    assert.equal(messages.at(-1).appliedPlan,'optional-review-regex','unsupported review shortcut cannot force network quarantine');
+    assert.equal((await gate('https://example.com/private')).blocked,true,'the underlying website rule still applies');
+    assert.ok(installed.every(rule=>rule.id<901||rule.id>904));
+    supported=()=>true;
     activeUrl='https://example.com/';
     await listener({ok:true,browserPlan:{fingerprint:'overlap',required:true,groups:[{mode:'BlockSelected',domains:['*example*'],exceptions:['example.com/allowed']},{mode:'BlockSelected',domains:['example.com/allowed'],exceptions:[]}]}});
     assert.deepEqual(session,[]);assert.equal((await gate('https://example.com/allowed')).blocked,true);

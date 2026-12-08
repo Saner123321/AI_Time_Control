@@ -50,10 +50,14 @@ export function navigationRules(plan,gateUrl,{universal=false}={}){
   const studyGate=plan.reviewBilibili?[{id:900,priority:1100,action:{type:'redirect',redirect:{regexSubstitution:gateUrl+'#\\1'}},
     condition:{regexFilter:'(^https?://(?:www\\.|m\\.)?bilibili\\.com/video/BV[A-Za-z0-9]{10}/?(?:\\?[^#]*)?$)',resourceTypes:['main_frame']}}]:[];
   if(plan.reviewYouTube){
-    const id='[A-Za-z0-9_-]{11}', host='(?:www\\.|m\\.)?youtube\\.com\\.?';
+    // Keep the DNR prefilter within Chromium's compiled regex limit. The
+    // gate validates the exact video ID before it requests or saves a review.
+    const id='[A-Za-z0-9_-]+', host='(?:www\\.|m\\.)?youtube\\.com\\.?';
     const patterns=[
       '^https?://'+host+'/watch/?\\?(?:[^#&]*&)*v='+id+'(?:&[^#]*)?$',
-      '^https?://(?:'+host+'/(?:shorts|live|embed)/|(?:www\\.)?youtube-nocookie\\.com\\.?/embed/|youtu\\.be\\.?/)'+id+'/?(?:\\?[^#]*)?$'
+      '^https?://'+host+'/(?:shorts|live|embed)/'+id+'/?(?:\\?[^#]*)?$',
+      '^https?://(?:www\\.)?youtube-nocookie\\.com\\.?/embed/'+id+'/?(?:\\?[^#]*)?$',
+      '^https?://youtu\\.be\\.?/'+id+'/?(?:\\?[^#]*)?$'
     ];
     for(const [index,pattern] of patterns.entries())studyGate.push({id:901+index,priority:1100,
       action:{type:'redirect',redirect:{regexSubstitution:gateUrl+'#\\1'}},

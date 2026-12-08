@@ -41,9 +41,25 @@ function videoTitleFor(metadata){
 }
 let operations=Promise.resolve(),nextGrant=1000000,checkedPlan='',cachedRules;const grants=new Map();
 async function checkedRules(next){
-  let expected=navigationRules(next,chrome.runtime.getURL('gate.html'));const supported=await Promise.all(expected.map(r=>chrome.declarativeNetRequest.isRegexSupported({regex:r.condition.regexFilter,isCaseSensitive:false,requireCapturing:r.action.type==='redirect'})));
-  if(expected.some((r,i)=>r.action.type==='redirect'&&!supported[i].isSupported)){expected=navigationRules(next,chrome.runtime.getURL('gate.html'),{universal:true});const checks=await Promise.all(expected.map(r=>chrome.declarativeNetRequest.isRegexSupported({regex:r.condition.regexFilter,isCaseSensitive:false,requireCapturing:r.action.type==='redirect'})));return expected.filter((r,i)=>{if(!checks[i].isSupported&&r.id<FAST_ALLOW_ID)throw Error('浏览器不支持当前封锁规则');return checks[i].isSupported;});}
-  return expected.filter((r,i)=>{if(!supported[i].isSupported&&r.id<FAST_ALLOW_ID)throw Error('浏览器不支持当前封锁规则');return supported[i].isSupported;});
+  const gate=chrome.runtime.getURL('gate.html');
+  // Video reviewers also have tab-level coverage. An unsupported review
+  // shortcut must not invalidate the independently checked website policy.
+  const mandatory=r=>r.id<FAST_ALLOW_ID&&(r.id<900||r.id>=1000);
+  const supports=rules=>Promise.all(rules.map(async r=>{
+    if(!r.condition.regexFilter)return true;
+    const status=await chrome.declarativeNetRequest.isRegexSupported({regex:r.condition.regexFilter,
+      isCaseSensitive:r.condition.isUrlFilterCaseSensitive??false,requireCapturing:r.action.type==='redirect'});
+    return status.isSupported;
+  }));
+  let expected=navigationRules(next,gate),supported=await supports(expected);
+  if(expected.some((r,i)=>mandatory(r)&&r.action.type==='redirect'&&!supported[i])){
+    expected=navigationRules(next,gate,{universal:true});
+    supported=await supports(expected);
+  }
+  return expected.filter((r,i)=>{
+    if(!supported[i]&&mandatory(r))throw Error('浏览器不支持当前封锁规则');
+    return supported[i];
+  });
 }
 function serial(f){const run=operations.then(f);operations=run.catch(()=>{});return run;}
 async function clearGrants(){const old=await chrome.declarativeNetRequest.getSessionRules();await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:old.map(r=>r.id)});grants.clear();}
@@ -142,11 +158,11 @@ async function protect(tab){
   try {const u=new URL(tab.url || '');if(!['http:','https:'].includes(u.protocol))return;
     const visitPlan=planForVisit(u.href,plan);
     const denied=denies(visitPlan,u.href);
-    const youtube=plan.reviewYouTube?youtubeVideoKey(u.href):null;
-    const unreviewed=youtube&&!reviewRecords?.some(row=>row.key===youtube);
+    const video=videoKey(u.href);
+    const unreviewed=reviewEnabled(video)&&!reviewRecords?.some(row=>row.key===video);
     if(!denied&&!unreviewed)return;
     if(denied)attemptedDomain=u.hostname;
-    const page=videoKey(u.href)||pauseFor(u.href,visitPlan)?'gate.html#'+u.href:'blocked.html#'+encodeURIComponent(u.href);
+    const page=video||pauseFor(u.href,visitPlan)?'gate.html#'+u.href:'blocked.html#'+encodeURIComponent(u.href);
     if(redirecting.get(tab.id)===u.href)return;
     redirecting.set(tab.id,u.href);
     try{await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL(page)});}

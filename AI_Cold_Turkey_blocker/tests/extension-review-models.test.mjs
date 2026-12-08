@@ -40,7 +40,6 @@ test('YouTube watch, Shorts, live, embed and share links use one case-sensitive 
   const unrelated=[
     'https://www.youtube.com/results?search_query='+id,
     'https://www.youtube.com/playlist?list='+id,
-    'https://www.youtube.com/watch?v='+id+'extra',
     'https://www.youtube.com.evil.test/watch?v='+id,
     'https://evil.test/?url=https://www.youtube.com/watch?v='+id,
   ];
@@ -48,6 +47,7 @@ test('YouTube watch, Shorts, live, embed and share links use one case-sensitive 
   const intercepted=address=>rules.some(r=>new RegExp(r.condition.regexFilter,'i').test(address));
   for(const address of allowed){assert.equal(youtubeVideoKey(address),'yt:'+id);assert.equal(intercepted(address),true);}
   for(const address of unrelated){assert.equal(youtubeVideoKey(address),null);assert.equal(intercepted(address),false);}
+  assert.equal(youtubeVideoKey('https://www.youtube.com/watch?v='+id+'extra'),null);
   assert.notEqual(youtubeVideoKey(allowed[0].replace(id,id.toLowerCase())),youtubeVideoKey(allowed[0]));
   assert.ok(rules.every(r=>r.condition.resourceTypes.length===1&&r.condition.resourceTypes[0]==='main_frame'));
 });
