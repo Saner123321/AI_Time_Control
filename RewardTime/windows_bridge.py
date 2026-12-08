@@ -1,4 +1,4 @@
-"""Read the AICT pipe and publish a signed, short-lived reward lease."""
+"""Read the AICT quota period and publish a signed reward quota grant."""
 import base64
 from contextlib import closing
 import json
@@ -11,7 +11,7 @@ from uuid import UUID
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from ledger import Refusal
+from ledger import QuotaRedemption, Refusal
 
 
 def atomic_write(path, contents):
@@ -87,32 +87,56 @@ class WindowsBridge:
         pem = key.public_key().public_bytes(serialization.Encoding.PEM,
                                             serialization.PublicFormat.SubjectPublicKeyInfo).decode()
         if state.get("publicKeyPem", "").strip() != pem.strip() or Path(state.get("leasePath", "")) != self.lease_path:
-            raise Refusal("专注计划签名或租约路径与当前奖励账户不匹配")
+            raise Refusal("专注计划的签名或额度凭证路径与当前奖励账户不匹配")
         return group
 
-    def redeem(self, ledger, request, minutes):
+    def redemption_quote(self):
         state = self.status()
-        if not state.get("eligible") or not self.private_path.exists():
-            raise Refusal("专注计划还未启用此兑换，或所选规则当前没有可兑换的额度封锁")
+        quota = state.get("quota") or {}
+        if not quota.get("canRedeem") or not self.private_path.exists():
+            raise Refusal("当前规则没有可兑换的额度封锁，或专注计划尚未支持按用量兑换")
         key = self.key()
         group = self.compatible_group(state, key)
-        receipt = ledger.redeem("windows", request, minutes, scope=group)
+        redemption = QuotaRedemption(quota["periodKey"], quota["usedTicks"], quota["ends"], quota.get("receiptId"))
+        return group, redemption, key
+
+    def redeem(self, ledger, request, minutes):
+        group, redemption, key = self.redemption_quote()
+        receipt = ledger.redeem("windows_quota", request, minutes, scope=group, quota=redemption)
         self.publish(receipt, group, key)
         return receipt
 
     def recover(self, ledger):
-        receipt = ledger.active_windows()
-        if not receipt or not self.private_path.exists():
+        if not self.private_path.exists():
             return
         state = self.status()
-        if state.get("eligible") and not state.get("activeId"):
-            key = self.key()
-            group = self.compatible_group(state, key)
-            if receipt["scope"] == group:
+        quota = state.get("quota")
+        if quota:
+            group = UUID(state["groupId"]).hex
+            receipt = ledger.active_windows_quota(quota["periodKey"], group)
+            if receipt and quota.get("receiptId") != receipt["id"]:
+                key = self.key()
+                self.compatible_group(state, key)
                 self.publish(receipt, group, key)
+
+    def apply_remote(self, order, receipt):
+        state = self.status()
+        quota = state.get("quota")
+        if not quota or quota.get("periodKey") != order["period"] or not self.private_path.exists():
+            return False
+        if quota.get("receiptId") == receipt["id"]:
+            return True
+        if quota.get("receiptId") not in (None, order["accepted"]):
+            raise Refusal("本机已有更新的额度凭证，原兑换不会覆盖")
+        key = self.key()
+        group = self.compatible_group(state, key)
+        if group != order["group"]:
+            raise Refusal("本机绑定的额度规则已变化")
+        self.publish(receipt, group, key)
+        return False
 
     def publish(self, receipt, group, key):
         group = UUID(group).hex
-        payload = f'v1|{group}|{receipt["id"]}|{receipt["issued"]}|{receipt["until"]}'
+        payload = f'v2|{group}|{receipt["period_key"]}|{receipt["id"]}|{receipt["baseline_ticks"]}|{receipt["minutes"]}'
         signature = key.sign(payload.encode("ascii"), padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
         atomic_write(self.lease_path, json.dumps({"payload": payload, "signature": base64.b64encode(signature).decode()}).encode())

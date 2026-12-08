@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from threading import Lock
 from uuid import UUID
 import zlib
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from ledger import Refusal, day_start, now_ms
+from ledger import DAY, HASHED_ID, MINUTE, Refusal, day_start, now_ms
 from windows_bridge import atomic_write
 
 
@@ -112,10 +113,28 @@ def check_account(data):
         raise ValueError("主设备奖励有效期无效")
 
 
+def check_order(order, now):
+    if not isinstance(order, dict):
+        raise ValueError("兑换请求格式无效")
+    for key, pattern in {"id": DEVICE_ID, "primary": DEVICE_ID, "group": DEVICE_ID, "period": HASHED_ID}.items():
+        if not isinstance(order.get(key), str) or not pattern.fullmatch(order[key]):
+            raise ValueError("兑换请求标识无效")
+    accepted = order.get("accepted")
+    if accepted is not None and (not isinstance(accepted, str) or not DEVICE_ID.fullmatch(accepted)):
+        raise ValueError("上一笔兑换的编号无效")
+    for key, lower, upper in (("minutes", 1, 8 * 1440), ("used", 0, 32 * DAY * 10_000), ("ends", 1, now + 26 * 60 * MINUTE)):
+        if type(order.get(key)) is not int or not lower <= order[key] <= upper:
+            raise ValueError("兑换请求的时段或分钟数无效")
+    if "accepted" not in order:
+        raise ValueError("兑换请求缺少已应用的兑换编号")
+
+
 class DeviceRewards:
-    def __init__(self, ledger, data_root, settings_path, device_id):
+    def __init__(self, ledger, data_root, settings_path, device_id, bridge=None):
         self.ledger, self.root, self.settings_path = ledger, data_root, settings_path
         self.device_id = UUID(device_id).hex
+        self.bridge = bridge
+        self.request_lock = Lock()
         self.pairing = None
         self.mode = "standalone"
         self.cached = None
@@ -153,8 +172,86 @@ class DeviceRewards:
         return self.mode in {"standalone", "primary"}
 
     def require_authority(self):
+        self.read_settings()
+        if self.mode == "primary" and any(known_peers(self.pairing, self.device_id).values()):
+            self.conflict = True
+            self.mode = "unavailable"
         if not self.authoritative:
-            raise Refusal("配对后由主设备管理余额，请在主设备兑换或核验任务")
+            raise Refusal("当前设备不是可用的主设备，请检查配对或在主设备核验任务")
+
+    def can_request(self):
+        return self.mode == "secondary" and self.bridge is not None and self.cached is not None and self.cached["data"].get("windows_redeem") is True
+
+    def outbox_path(self, pairing):
+        return self.root / f"{pairing.prefix}reward-request.json"
+
+    def outbox(self, pairing=None):
+        pairing = pairing or self.pairing
+        if pairing is None or pairing.primary:
+            return {}
+        try:
+            return json.loads(self.outbox_path(pairing).read_bytes())
+        except FileNotFoundError:
+            return {}
+
+    def write_outbox(self, pairing, record):
+        atomic_write(self.outbox_path(pairing), json.dumps(record, ensure_ascii=False).encode())
+
+    def request_windows(self, request, minutes):
+        self.read_settings()
+        if not self.can_request():
+            raise Refusal("等候主设备同步支持平板兑换的版本")
+        if not isinstance(request, str) or not DEVICE_ID.fullmatch(request):
+            raise Refusal("兑换编号无效")
+        with self.request_lock:
+            pairing = self.pairing
+            previous = self.outbox(pairing)
+            if previous and previous["order"]["id"] == request and previous["order"]["minutes"] == minutes:
+                return {"pending": previous["pending"]}
+            if previous.get("pending"):
+                raise Refusal("上一笔兑换仍在等待确认")
+            group, quota, _ = self.bridge.redemption_quote()
+            now = self.ledger.clock()
+            order = {"id": request, "primary": self.cached["device"], "group": group,
+                     "period": quota.period_key, "used": quota.used_ticks, "accepted": quota.accepted_receipt,
+                     "minutes": minutes, "ends": quota.ends}
+            check_order(order, now)
+            if order["ends"] <= now:
+                raise Refusal("当前额度时段已结束，请刷新后再试")
+            self.write_outbox(pairing, {"order": order, "pending": True})
+            return {"pending": True}
+
+    def apply_windows_result(self, pairing, primary):
+        with self.request_lock:
+            record = self.outbox(pairing)
+            if not record.get("pending") or self.bridge is None:
+                return None
+            order = record["order"]
+            if order["primary"] != primary["device"]:
+                return order
+            results = primary["data"].get("windows_results", {})
+            result = results.get(self.device_id)
+            if not result or result.get("id") != order["id"]:
+                return order
+            if "error" in result:
+                message = result["error"]
+            else:
+                receipt = result["receipt"]
+                if (receipt.get("scope") != f'{self.device_id}:{order["group"]}' or receipt.get("period_key") != order["period"]
+                        or receipt.get("minutes") != order["minutes"] or receipt.get("until") != order["ends"]
+                        or receipt.get("baseline_ticks") != order["used"] or not DEVICE_ID.fullmatch(receipt.get("id", ""))):
+                    raise ValueError("主设备返回的兑换凭证与请求不一致")
+                if order["ends"] <= self.ledger.clock():
+                    message = "主设备已记录兑换，适用的额度时段已结束"
+                else:
+                    try:
+                        if not self.bridge.apply_remote(order, receipt):
+                            return order
+                        message = "兑换已确认，额度已加到本机"
+                    except Refusal as error:
+                        message = str(error)
+            self.write_outbox(pairing, {"order": order, "pending": False, "message": message})
+            return None
 
     def shared_account(self):
         cached = self.cached
@@ -203,7 +300,7 @@ class DeviceRewards:
             return None
         return read_rewards(path, pairing, device, primary)
 
-    def collect_peer(self, pairing, device):
+    def collect_peer(self, pairing, device, results):
         frame = self.read_peer(pairing, device, False)
         if frame is None:
             return None
@@ -213,20 +310,24 @@ class DeviceRewards:
         if frame["at"] > self.received.get(device, 0):
             self.ledger.ingest_synced(data["events"])
             self.received[device] = frame["at"]
+        if self.bridge is not None and (order := data.get("windows_request")) is not None:
+            check_order(order, self.ledger.clock())
+            if order["primary"] == self.device_id:
+                results[device] = self.ledger.settle_windows_request(device, order)
         ack = data.get("ack")
         return ack["at"] if isinstance(ack, dict) and ack.get("device") == self.device_id and type(ack.get("at")) is int else 0
 
     def accept_primary(self, pairing, device):
         frame = self.read_peer(pairing, device, True)
         if frame is None:
-            return False
+            return None
         if self.cached and self.cached["device"] != device:
             raise ValueError("奖励主设备已变化，请核对原有配对")
         if not self.cached or frame["at"] > self.cached["at"]:
             check_account(frame["data"])
             atomic_write(self.cache_path(pairing), json.dumps(frame, ensure_ascii=False).encode())
             self.cached = frame
-        return now_ms() - self.cached["at"] <= 2 * PUBLISH_HEARTBEAT
+        return frame if now_ms() - frame["at"] <= 2 * PUBLISH_HEARTBEAT else None
 
     def cycle(self):
         self.read_settings()
@@ -241,17 +342,27 @@ class DeviceRewards:
                 self.mode = "unavailable"
                 raise ValueError("两台设备均设为主端，奖励扣款暂停")
             self.mode = "primary"
-            acknowledgements = [self.collect_peer(pairing, device) for device in peers]
-            self.publish(pairing, self.ledger.snapshot())
+            results = {}
+            acknowledgements = [self.collect_peer(pairing, device, results) for device in peers]
+            account = self.ledger.snapshot()
+            if self.bridge is not None:
+                account.update(windows_redeem=True, windows_results=results)
+            self.publish(pairing, account)
             seen = [ack for ack in acknowledgements if ack is not None]
             self.status = ("平板已确认收到这次余额" if any(ack >= self.published for ack in seen)
                            else "已合并平板记录，等待平板确认余额" if seen else "本机奖励已发布，等待平板接收")
         else:
-            ready = len(primaries) == 1 and self.accept_primary(pairing, primaries[0])
+            primary = self.accept_primary(pairing, primaries[0]) if len(primaries) == 1 else None
             events, spent = self.ledger.export_evidence()
             ack = {key: self.cached[key] for key in ("device", "at")} if self.cached else None
-            self.publish(pairing, {"events": events, "spent_before_pairing": spent, "ack": ack})
-            self.status = "已同步主设备余额" if ready else "等候主设备，平板记录保存在本机"
+            frame = {"events": events, "spent_before_pairing": spent, "ack": ack}
+            record = self.outbox(pairing)
+            if record.get("pending"):
+                order = self.apply_windows_result(pairing, primary) if primary else record["order"]
+                if order is not None:
+                    frame["windows_request"] = order
+            self.publish(pairing, frame)
+            self.status = "已同步主设备余额" if primary else "等候主设备，平板记录保存在本机"
 
     def run(self, stop):
         while not stop.is_set():
