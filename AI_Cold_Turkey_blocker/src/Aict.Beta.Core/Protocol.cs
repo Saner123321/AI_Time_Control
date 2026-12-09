@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="foreground-live-usage-v42";public const string Release="0.27.3";}
+public static class ComponentVersion {public const string Revision="peer-gap-local-only-v43";public const string Release="0.27.3";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {

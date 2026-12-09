@@ -34,6 +34,25 @@ public sealed class DeviceSyncTests {
     }
 
     [TestMethod]
+    public void PeerLostConnectionTimeCannotDrainTheLocalQuota() {
+        var local=Baseline();
+        local=local with{Usage=local.Usage.Put(Video.Id,Day,new(TimeSpan.FromMinutes(2).Ticks))};
+        // A peer that never confirms collection reports only unobserved time.
+        var peerUsage=new UsageLedger().Put(Video.Id,Day,new(0,true){
+            GapChargedTicks=TimeSpan.FromMinutes(40).Ticks,GapChargeComplete=true
+        });
+        var peer=Baseline() with{Usage=peerUsage};
+        var merged=DeviceSync.Merge(local,new(Desktop,true,DeviceSync.Export(peer,Tablet,false,2)),true).Snapshot;
+        var combined=merged.Usage.GetCombined(Video.Id,Day);
+        Assert.AreEqual(TimeSpan.FromMinutes(2).Ticks,combined.KnownTicks);
+        Assert.AreEqual(0L,combined.GapChargedTicks);
+        Assert.IsFalse(combined.HasGap);
+        Assert.IsFalse(RuleEngine.Evaluate(merged.Policy,merged.Usage,new(WebsiteDomain:"bilibili.com"),merged.Clock.Reading).Blocked);
+        var onlyPeer=new UsageLedger{PeerAccounts=new[]{KeyValuePair.Create(Tablet,peerUsage.Accounts)}.ToImmutableDictionary()};
+        Assert.AreEqual(0L,onlyPeer.GetCombined(Video.Id,Day).ChargedTicks);
+    }
+
+    [TestMethod]
     public void QuotaSlotsRemainIndependentOnSameDay() {
         var first=new QuotaSlot(Guid.NewGuid(),0,720,TimeSpan.FromMinutes(5),"上午");
         var second=new QuotaSlot(Guid.NewGuid(),720,1440,TimeSpan.FromMinutes(7),"下午");

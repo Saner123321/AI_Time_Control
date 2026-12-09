@@ -68,14 +68,14 @@ public sealed record UsageLedger {
     public DailyUsage Combined(string key) {
         var total=Accounts.GetValueOrDefault(key)??new();
         if(PeerAccounts is null)return total;
+        // Only peer *measured* time is shared. A peer's unobserved gap is not verifiable on this
+        // device and a peer whose collector never connects reports its whole awake time as gap,
+        // which used to drain the local allowance (observed: 3747s of "lost connection" for a
+        // 3005s quota). Local gap accounting stays authoritative for the local counter.
+        // Temporary fix: remove the peer's gap once synced frames carry a collector health proof.
         foreach(var peer in PeerAccounts.Values) {
             if(!peer.TryGetValue(key,out var part))continue;
-            bool hasGap=total.HasGap||part.HasGap;
-            total=new(checked(total.KnownTicks+part.KnownTicks),hasGap) {
-                GapChargedTicks=checked(total.GapChargedTicks+part.GapChargedTicks),
-                GapChargeComplete=hasGap&&!total.UnresolvedGap&&!part.UnresolvedGap,
-                GapEstimated=total.GapEstimated||part.GapEstimated
-            };
+            total=total with {KnownTicks=checked(total.KnownTicks+part.KnownTicks)};
         }
         return total;
     }
