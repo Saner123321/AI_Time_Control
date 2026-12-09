@@ -14,6 +14,34 @@ test('permitted fallback navigation leaves immediately without painting a permis
   }finally{for(const k of keys){if(saved[k]===undefined)delete globalThis[k];else globalThis[k]=saved[k];}}
 });
 
+test('a short-lived block returns automatically while a sustained block leaves an explicit open link',async()=>{
+  const keys=['document','location','chrome','addEventListener','setInterval','setTimeout','clearTimeout','performance'];
+  const saved=Object.fromEntries(keys.map(key=>[key,globalThis[key]]));
+  const nodes=new Map(),root={dataset:{}},target='https://example.com/stream';
+  let blocked=true,now=1000,poll,replaced,hashChanged;
+  globalThis.document={documentElement:root,getElementById:id=>{
+    if(!nodes.has(id))nodes.set(id,{hidden:true,replaceChildren(){},textContent:''});return nodes.get(id);
+  }};
+  globalThis.location={hash:'#'+target,replace:url=>{replaced=url;}};
+  globalThis.chrome={runtime:{sendMessage:async()=>({known:true,blocked,url:target,reasons:[]})}};
+  globalThis.performance={now:()=>now};
+  globalThis.setInterval=fn=>{poll=fn;return 1;};
+  globalThis.setTimeout=()=>1;
+  globalThis.clearTimeout=()=>{};
+  globalThis.addEventListener=(name,fn)=>{if(name==='hashchange')hashChanged=fn;};
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  try{
+    await import('../browser-extension/beta/gate.js?quick-release');await flush();
+    assert.equal(root.dataset.state,'blocked');assert.equal(replaced,undefined);
+    now=2499;blocked=false;await poll();assert.equal(replaced,target);
+    assert.equal(root.dataset.state,'checking');
+    replaced=undefined;blocked=true;hashChanged();await flush();
+    now=8000;blocked=false;await poll();
+    assert.equal(replaced,undefined);assert.equal(root.dataset.state,'released');
+    assert.equal(nodes.get('retry').href,target);
+  }finally{for(const key of keys){if(saved[key]===undefined)delete globalThis[key];else globalThis[key]=saved[key];}}
+});
+
 test('video confirmation shows both predictions before accepting one click and then continues',async()=>{
   const keys=['document','location','chrome','addEventListener','setInterval','setTimeout','clearTimeout'];
   const saved=Object.fromEntries(keys.map(k=>[k,globalThis[k]]));

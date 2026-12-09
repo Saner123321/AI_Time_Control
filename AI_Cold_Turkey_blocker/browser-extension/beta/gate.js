@@ -1,6 +1,7 @@
 // Requested URLs stay in tab fragments and session rules, never in local storage.
 import {renderReasons} from './reasons.js';
-let checking=false,blocked=false,continuing=false,pauseUntilUtc=null;
+const QUICK_RELEASE_MS=5000;
+let checking=false,blockedSince=null,continuing=false,pauseUntilUtc=null;
 let reviewKey,reviewTitle;
 let slow=setTimeout(()=>{document.documentElement.dataset.state='waiting';},180);
 function show(state){clearTimeout(slow);document.documentElement.dataset.state=state;}
@@ -88,13 +89,13 @@ async function check(){if(checking)return;checking=true;try{
   }
   renderReasons(document.getElementById('reasons'),s.blocked?s.reasons:[]);
   if(s.blocked){
-    blocked=true;
+    blockedSince??=performance.now();
     document.getElementById('heading').textContent=pauseUntilUtc?'要继续观看吗？':'当前页面受到专注计划保护';
     document.getElementById('state').textContent=pauseUntilUtc?'刚才的观看可能偏离了当前任务。继续观看会照常使用剩余额度。':'下列任一条件仍要求封锁时，页面都会继续受限。例外只影响所属规则。';
     show('blocked');return;
   }
   const retry=document.getElementById('retry');retry.href=s.url;retry.hidden=false;
-  if(!blocked||s.studyApproved||s.searchedMixedApproved){clearTimeout(slow);document.documentElement.dataset.state='checking';location.replace(s.url);return;}
+  if(blockedSince===null||performance.now()-blockedSince<=QUICK_RELEASE_MS||s.studyApproved||s.searchedMixedApproved){show('checking');location.replace(s.url);return;}
   document.getElementById('heading').textContent='当前页面已允许访问';document.getElementById('state').textContent='当前规则允许访问。';show('released');
 }catch{document.getElementById('state').textContent='无法确认网址。请在专注计划中查看浏览器组件状态。';show('waiting');}finally{checking=false;}}
 document.getElementById('continue-focus').onclick=async event=>{
@@ -103,9 +104,9 @@ document.getElementById('continue-focus').onclick=async event=>{
   continuing=true;button.disabled=true;
   try{
     const response=await chrome.runtime.sendMessage({type:'aict-continue-focus',pauseUntilUtc});
-    if(location.hash===original && response?.accepted)blocked=false;
+    if(location.hash===original && response?.accepted)blockedSince=null;
   }catch{}
   finally{continuing=false;button.disabled=false;void check();}
 };
-addEventListener('hashchange',()=>{blocked=false;pauseUntilUtc=null;reviewKey=null;setVideoTitle('');document.documentElement.dataset.state='checking';document.getElementById('retry').hidden=true;document.getElementById('video-review').hidden=true;document.getElementById('continue-focus').hidden=true;clearTimeout(slow);slow=setTimeout(()=>show('waiting'),180);void check();});
+addEventListener('hashchange',()=>{blockedSince=null;pauseUntilUtc=null;reviewKey=null;setVideoTitle('');document.documentElement.dataset.state='checking';document.getElementById('retry').hidden=true;document.getElementById('video-review').hidden=true;document.getElementById('continue-focus').hidden=true;clearTimeout(slow);slow=setTimeout(()=>show('waiting'),180);void check();});
 void check();setInterval(check,1500);

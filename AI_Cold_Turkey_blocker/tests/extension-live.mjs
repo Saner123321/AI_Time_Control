@@ -42,6 +42,23 @@ try{
   await plan([group,{...group,id:'2',domains:['*favlist*'],exceptions:[]}],'b');await nav('/favlist',false);
   await plan([{...group,exceptions:[]}],'c');await nav('/allowed?tracking=one',false);
   await plan([],'d');await nav('/allowed?tracking=one',true);await nav('/blocked',true);
+  await sleep(750);
+  navigations=[];
+  await plan([{...group,exceptions:[]}],'superseded-live-block');
+  await plan([],'superseded-live-release');
+  await sleep(850);
+  if(navigations.some(n=>n.session===ps&&n.url.startsWith('chrome-extension://')))throw Error('A superseded plan interrupted the open page');
+  result.cases.push({supersededPlanDidNotInterrupt:true});
+  await plan([{...group,exceptions:[]}],'short-live-block');
+  await nav('/recover-quickly',false);
+  await plan([],'short-live-release');
+  let resumed=false;
+  for(let i=0;i<25;i++){
+    await sleep(150);
+    if((await run('location.href',ps)).result.value===base+'/recover-quickly'){resumed=true;break;}
+  }
+  if(!resumed)throw Error('A brief block did not return to the original page on release');
+  result.cases.push({shortBlockReturnedWithoutClick:true});
   await plan([{...group,name:'整站时段规则',domains:['127.0.0.1'],exceptions:[],reasons:['WeeklySchedule'],details:['处于每周硬封锁时段：09:00—12:00。']}],'e');await nav('/domain-only',false);const domainReason=(await run('document.body.innerText',ps)).result.value;if(!domainReason.includes('整站时段规则')||!domainReason.includes('每周硬封锁时段'))throw Error('Domain rule reason was not displayed');await plan([],'f');await nav('/domain-only',true);
   const smooth={...group,domains:['*distraction*'],exceptions:['127.0.0.1:'+server.address().port+'/distraction/lesson','*favlist*']};
   await plan([smooth],'smooth');await nav('/ordinary',true,true);await nav('/distraction/lesson?tracking=one',true,true);await nav('/distraction/favlist',true,true);await nav('/distraction/blocked',false);

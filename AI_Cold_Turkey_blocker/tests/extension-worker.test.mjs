@@ -24,11 +24,15 @@ test('the live-room observer reports visible fullscreen playback only while play
 test('actual worker clears previous blocks, confirms readback, and never acknowledges a failed update',async()=>{
   const saved={chrome:globalThis.chrome,setInterval:globalThis.setInterval,setTimeout:globalThis.setTimeout};
   let listener,pulse,statusListener,fail=false,session=[],writes=0,supported=()=>true;const messages=[];let scans=0,checks=0,scanWait;
-  let activeUrl='https://example.com/';
+  let activeUrl='https://example.com/',pendingUrl;
+  const sweeps=[],redirects=[];
   let installed=buildRules({groups:[{mode:'BlockSelected',domains:['example.com'],exceptions:[]}]});
   const port={onMessage:{addListener:f=>listener=async r=>{await f(r);await new Promise(resolve=>setImmediate(resolve));}},onDisconnect:{addListener:()=>{}},postMessage:m=>messages.push(m)};
-  globalThis.setInterval=f=>{pulse=f;return 1;};globalThis.setTimeout=()=>1;
+  globalThis.setInterval=f=>{pulse=f;return 1;};globalThis.setTimeout=(f,ms)=>{if(ms===600)sweeps.push(f);return 1;};
   globalThis.chrome={storage:{local:{get:async()=>({profileId:'1'.repeat(32)}),set:async()=>{}}},runtime:{connectNative:()=>port,getURL:p=>'chrome-extension://test/'+p,onMessage:{addListener:f=>statusListener=f}},windows:{getLastFocused:async()=>({focused:true})},tabs:{query:async options=>{if(!options?.active){scans++;await scanWait;}return [{id:1,url:activeUrl}];},update:async()=>{},onUpdated:{addListener:()=>{}},create:async()=>{}},idle:{queryState:async()=>'active'},declarativeNetRequest:{isRegexSupported:async({regex})=>{checks++;return {isSupported:supported(regex)};},getSessionRules:async()=>structuredClone(session),updateSessionRules:async({addRules=[],removeRuleIds=[]})=>{session=[...session.filter(r=>!removeRuleIds.includes(r.id)),...structuredClone(addRules)];},getDynamicRules:async()=>structuredClone(installed),updateDynamicRules:async({addRules=[],removeRuleIds=[]})=>{writes++;if(fail)throw Error('simulated browser update failure');assert.ok(addRules.every(r=>r.condition.requestDomains===undefined || r.condition.requestDomains.length>0));installed=[...installed.filter(r=>!removeRuleIds.includes(r.id)),...structuredClone(addRules)];}},action:{setBadgeText:async()=>{},onClicked:{addListener:()=>{}}},alarms:{create:()=>{},onAlarm:{addListener:()=>{}}}};
+  chrome.tabs.get=async()=>({id:1,url:activeUrl,pendingUrl});
+  chrome.tabs.update=async(id,update)=>redirects.push([id,update.url]);
+  const sweep=async()=>{assert.equal(sweeps.length,1);sweeps.shift()();await new Promise(resolve=>setImmediate(resolve));};
   try{
     await import('../browser-extension/beta/worker.js?release-test');await new Promise(resolve=>setImmediate(resolve));
     await listener({ok:true,browserPlan:{fingerprint:'empty',required:false,groups:[{mode:'BlockSelected',domains:[],exceptions:[]}]}});
@@ -59,6 +63,24 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.equal(session.length,1);assert.deepEqual(session[0].condition.tabIds,[1]);
     assert.equal(new RegExp(session[0].condition.regexFilter).test('https://example.com/allowed?tracking=1'),true);
     assert.equal(new RegExp(session[0].condition.regexFilter).test('https://example.com/blocked'),false);
+    const originalGrant=session[0].id;
+    assert.equal((await gate('https://example.com/allowed?tracking=1#position')).url,'https://example.com/allowed?tracking=1#position');
+    activeUrl='https://example.com/allowed?tracking=1';
+    const permitted={fingerprint:'updated-reason',required:true,groups:[{mode:'BlockSelected',domains:['*example*'],exceptions:['example.com/allowed'],details:['更新文字']}]};
+    const forbidden={...permitted,fingerprint:'actual-block',groups:[{...permitted.groups[0],exceptions:[]}]};
+    await listener({ok:true,browserPlan:permitted});
+    assert.equal(session[0].id,originalGrant,'a changed plan must retain the still-allowed exact grant');
+    await listener({ok:true,browserPlan:forbidden});
+    assert.ok(!session.some(rule=>rule.id===originalGrant),'a tightening plan must revoke the grant before acknowledging');
+    assert.equal((await gate(activeUrl)).blocked,true);
+    await listener({ok:true,browserPlan:permitted});
+    await sweep();assert.equal(redirects.length,0,'a superseded denial must not interrupt the open page');
+    await listener({ok:true,browserPlan:forbidden});
+    pendingUrl='https://unrelated.test/';
+    await sweep();assert.equal(redirects.length,0,'an in-progress navigation must not be redirected using the old page');
+    pendingUrl=undefined;
+    await listener({ok:true,browserPlan:{...forbidden,fingerprint:'persisted-block'}});
+    await sweep();assert.equal(redirects.at(-1)[1],'chrome-extension://test/gate.html#'+activeUrl);
     const key='BV12o8nzfEHF',study='https://www.bilibili.com/video/'+key;
     const bili={mode:'BlockSelected',domains:['*bilibili*'],exceptions:[]};
     activeUrl='chrome-extension://test/gate.html#'+study+'?spm_id_from=favlist';
@@ -101,7 +123,7 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.match(hard.reasons[0].details[0],/硬封锁/);
     await listener({ok:true,focus:{mode:'Intervene'},browserPlan:{fingerprint:'review-allowed',reviewBilibili:true,required:true,groups:[]}});
     assert.equal((await gate(study)).blocked,false);
-    assert.equal(session[0].priority,2000);
+    assert.ok(session.some(rule=>rule.priority===2000&&new RegExp(rule.condition.regexFilter).test(study)));
     chrome.tabs.sendMessage=async()=>({key,title:'混合内容',description:'',tags:'',playing:true});
     activeUrl=study+'/?spm_id_from=333.337.search-card.all.click';
     await listener({ok:true,focus:{mode:'Intervene'},browserPlan:{fingerprint:'review-allowed',reviewBilibili:true,required:true,groups:[]}});
@@ -154,7 +176,8 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     supported=()=>true;
     activeUrl='https://example.com/';
     await listener({ok:true,browserPlan:{fingerprint:'overlap',required:true,groups:[{mode:'BlockSelected',domains:['*example*'],exceptions:['example.com/allowed']},{mode:'BlockSelected',domains:['example.com/allowed'],exceptions:[]}]}});
-    assert.deepEqual(session,[]);assert.equal((await gate('https://example.com/allowed')).blocked,true);
+    assert.ok(session.every(rule=>!new RegExp(rule.condition.regexFilter).test('https://example.com/allowed?tracking=1')));
+    assert.equal((await gate('https://example.com/allowed')).blocked,true);
     assert.equal(statusListener({type:'gate',url:'https://example.com/'},{url:'https://evil.test/',tab:{id:1}},()=>{}),false);
     const writesBefore=writes,scansBefore=scans,checksBefore=checks,now=Date.now;try{Date.now=()=>now()+6000;await listener({ok:true,browserPlan:{fingerprint:'overlap',required:true,groups:[{mode:'BlockSelected',domains:['*example*'],exceptions:['example.com/allowed']},{mode:'BlockSelected',domains:['example.com/allowed'],exceptions:[]}]}});}finally{Date.now=now;}
     assert.equal(writes,writesBefore,'periodic readback must not reinstall unchanged rules');assert.equal(scans,scansBefore,'periodic readback must not sweep every tab');assert.equal(checks,checksBefore,'unchanged rule compilation must be cached');

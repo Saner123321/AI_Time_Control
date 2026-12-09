@@ -20,7 +20,7 @@ const reviewTabs=new Map();
 const reviewStorageKey='aictVideoReviews';
 const videoKey=url=>studyKey(url)??youtubeVideoKey(url);
 const isYouTube=key=>key?.startsWith('yt:')===true;
-const reviewEnabled=key=>!!key&&(isYouTube(key)?plan.reviewYouTube:plan.reviewBilibili);
+const reviewEnabled=(key,current=plan)=>!!key&&(isYouTube(key)?current.reviewYouTube:current.reviewBilibili);
 async function recordedReviews(){
   if(reviewRecords===null){
     const saved=(await chrome.storage.local.get(reviewStorageKey))[reviewStorageKey];
@@ -33,6 +33,10 @@ function planForVisit(url,current){
   const key=studyKey(url);
   if(!reviewRecords?.some(row=>row.key===key&&row.label==='Mixed'))return current;
   return {...current,groups:current.groups.filter(group=>!group.allowSearchedMixed)};
+}
+function reviewRequired(url,current){
+  const key=videoKey(url);
+  return reviewEnabled(key,current)&&!reviewRecords?.some(row=>row.key===key);
 }
 function videoTitleFor(metadata){
   const value=metadata?.title;
@@ -62,7 +66,17 @@ async function checkedRules(next){
   });
 }
 function serial(f){const run=operations.then(f);operations=run.catch(()=>{});return run;}
-async function clearGrants(){const old=await chrome.declarativeNetRequest.getSessionRules();await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:old.map(r=>r.id)});grants.clear();}
+async function reconcileGrants(next){
+  const actual=await chrome.declarativeNetRequest.getSessionRules();
+  const retained=new Set();
+  for(const [key,grant] of grants){
+    if(next && !denies(planForVisit(grant.url,next),grant.url) && !reviewRequired(grant.url,next)
+        && actual.some(rule=>rule.id===grant.id))retained.add(grant.id);
+    else grants.delete(key);
+  }
+  const remove=actual.filter(rule=>!retained.has(rule.id)).map(rule=>rule.id);
+  if(remove.length)await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:remove});
+}
 async function init(){
   const saved=await chrome.storage.local.get('profileId');profileId=saved.profileId || crypto.randomUUID().replaceAll('-','');
   await chrome.storage.local.set({profileId});await recordedReviews();connect();
@@ -80,7 +94,7 @@ function connect(){
       try {
         if(response.ok && response.code==='UNINSTALLED'){
           const before=await chrome.declarativeNetRequest.getDynamicRules();await chrome.declarativeNetRequest.updateDynamicRules({removeRuleIds:before.map(r=>r.id)});
-          await clearGrants();plan={groups:[],required:false};applied='';await chrome.management.uninstallSelf({showConfirmDialog:false});return;
+          await reconcileGrants(null);plan={groups:[],required:false};applied='';await chrome.management.uninstallSelf({showConfirmDialog:false});return;
         }
         if(!response.ok || !response.browserPlan)throw new Error(response.message || '后台没有返回计划');
         focusStatus=response.focus??null;
@@ -91,13 +105,13 @@ function connect(){
         if(changed || Date.now()-lastReadback>5000){
           if(checkedPlan!==next.fingerprint || !cachedRules){cachedRules=await checkedRules(next);checkedPlan=next.fingerprint;}
           const expected=cachedRules,before=await chrome.declarativeNetRequest.getDynamicRules();if(port!==connection)return;
-          if(changed)await clearGrants();
+          if(changed)await reconcileGrants(next);
           if(normalized(before)!==normalized(expected))await chrome.declarativeNetRequest.updateDynamicRules({removeRuleIds:before.map(r=>r.id),addRules:expected});
           const actual=await chrome.declarativeNetRequest.getDynamicRules();
           if(normalized(actual)!==normalized(expected))throw new Error('声明式封锁规则读回不一致');
           if(port!==connection)return;
           plan=next;applied=next.fingerprint;lastReadback=Date.now();
-          if(changed){urgent=true;retryUntil=performance.now()+2000;void blockExistingTabs().catch(console.error);}
+          if(changed){urgent=true;retryUntil=performance.now()+2000;scheduleTabCheck();}
         }
         await chrome.action.setBadgeText({text:next.required?'保护':''});
         await recovery.recover(response.browserNetwork,plan,applied,chrome.tabs);
@@ -164,14 +178,15 @@ async function pulse(){
 }
 const redirecting=new Map();
 async function protect(tab){
-  try {const u=new URL(tab.url || '');if(!['http:','https:'].includes(u.protocol))return;
+  try {const u=new URL(tab.url || '');if(!['http:','https:'].includes(u.protocol)||!Number.isInteger(tab.id))return;
+    if(!port||!applied||!denies(planForVisit(u.href,plan),u.href)&&!reviewRequired(u.href,plan))return;
+    const latest=await chrome.tabs.get(tab.id);
+    if(!port||!applied||latest.url!==tab.url||latest.pendingUrl&&latest.pendingUrl!==latest.url)return;
     const visitPlan=planForVisit(u.href,plan);
     const denied=denies(visitPlan,u.href);
-    const video=videoKey(u.href);
-    const unreviewed=reviewEnabled(video)&&!reviewRecords?.some(row=>row.key===video);
-    if(!denied&&!unreviewed)return;
+    if(!denied&&!reviewRequired(u.href,plan))return;
     if(denied)attemptedDomain=u.hostname;
-    const page=video||pauseFor(u.href,visitPlan)?'gate.html#'+u.href:'blocked.html#'+encodeURIComponent(u.href);
+    const page='gate.html#'+u.href;
     if(redirecting.get(tab.id)===u.href)return;
     redirecting.set(tab.id,u.href);
     try{await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL(page)});}
@@ -179,6 +194,13 @@ async function protect(tab){
   }catch{}
 }
 async function blockExistingTabs(){for(const tab of await chrome.tabs.query({}))await protect(tab);}
+let tabCheck;
+function scheduleTabCheck(){
+  if(tabCheck!==undefined)return;
+  // Give a superseded plan a chance to arrive before interrupting an already
+  // open page. Declarative rules are installed before this deferred sweep.
+  tabCheck=setTimeout(()=>{tabCheck=undefined;void blockExistingTabs().catch(console.error);},600);
+}
 chrome.tabs.onUpdated.addListener((id,change,tab)=>{if(change.url){recovery.navigated(id,change.url);void protect({...tab,url:change.url});if((focusStatus||plan.reviewYouTube)&&tab.active)requestPulse();}});
 chrome.tabs.onRemoved?.addListener(id=>{recovery.forget(id);reviewTabs.delete(id);});
 function requestPulse(){urgent=true;void pulse();}
@@ -239,7 +261,8 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   if(message?.type==='block-status' && typeof message.domain==='string' && sender.url?.split('#')[0]===chrome.runtime.getURL('blocked.html')){const known=!!port && !!applied;reply({known,blocked:denies(plan,message.domain),reasons:known?blockingReasons(plan,message.domain):[],...(known?focusReturn(message.domain):{})});return false;}
   if(message?.type!=='gate' || typeof message.url!=='string' || sender.url?.split('#')[0]!==chrome.runtime.getURL('gate.html') || !Number.isInteger(sender.tab?.id))return false;
   serial(async()=>{
-    const u=new URL(message.url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>8192)throw Error('网址格式无效');u.hash='';
+    const u=new URL(message.url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>8192)throw Error('网址格式无效');
+    const target=u.href;u.hash='';
     if(!port||!applied)return {known:false};
     const video=videoKey(u.href);
     const metadata=studyReview?.key===video?studyReview:null;
@@ -278,12 +301,12 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     }
     const searchedMixedApproved=visitPlan!==plan&&denies(plan,u.href);
     const studyApproved=!!video&&plan.groups.some(g=>g.studyVideos?.includes(video));
-    const key=sender.tab.id+'|'+u.href,existing=grants.get(key);if(existing)return {known:true,blocked:false,url:u.href,studyApproved,searchedMixedApproved};
-    const remove=[];if(grants.size>=256){const [k,id]=grants.entries().next().value;grants.delete(k);remove.push(id);}
+    const key=sender.tab.id+'|'+u.href;if(grants.has(key))return {known:true,blocked:false,url:target,studyApproved,searchedMixedApproved};
+    const remove=[];if(grants.size>=256){const [k,grant]=grants.entries().next().value;grants.delete(k);remove.push(grant.id);}
     const id=nextGrant++;const rule={id,priority:2000,action:{type:'allow'},condition:{tabIds:[sender.tab.id],regexFilter:'^'+u.href.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$',isUrlFilterCaseSensitive:true,resourceTypes:['main_frame','sub_frame']}};
     await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:remove,addRules:[rule]});
     const readback=await chrome.declarativeNetRequest.getSessionRules();if(!readback.some(r=>normalized([r])===normalized([rule])))throw Error('页面放行规则读回失败');
-    grants.set(key,id);return {known:true,blocked:false,url:u.href,studyApproved,searchedMixedApproved};
+    grants.set(key,{id,url:u.href});return {known:true,blocked:false,url:target,studyApproved,searchedMixedApproved};
   }).then(reply,e=>{applied='';console.error(e);reply({known:false});});return true;
 });
 chrome.alarms.create('bridge-retry',{periodInMinutes:0.5});chrome.alarms.onAlarm.addListener(()=>{connect();void pulse();});
