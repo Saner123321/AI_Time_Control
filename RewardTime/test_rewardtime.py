@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from adapters import anki_card_events, anki_events, current_anki_events, macro_events, todoist_events, aict_events
+from adapters import study_viewing_events
 from anki_foreground import ForegroundMeter, HOME_GRACE, Sample, SOURCE
 from device_rewards import DeviceRewards, POLICY_CONTEXT, pack_bytes, read_pairing, reward_path
 from ledger import DAY, MINUTE, TICKS_PER_MINUTE, Event, Ledger, QuotaRedemption, Refusal, day_start, iso_ms
@@ -40,6 +41,23 @@ class RewardTests(unittest.TestCase):
         self.assertEqual(self.ledger.ingest(events), {"inserted": 0, "earned": 0})
         self.assertEqual(self.ledger.snapshot()["focus_seconds"], 25 * 60)
         self.assertEqual(self.ledger.ingest([self.log("other", 30, end=self.now - 25 * MINUTE)])["earned"], 10)
+
+    def test_study_viewing_counts_toward_focus_without_double_credit(self):
+        local, peer = uuid.uuid4().hex, uuid.uuid4().hex
+        stop = self.now - MINUTE
+        windows = [{"startMs": stop - 25 * MINUTE, "endMs": stop}]
+        self.ledger.ingest([self.log("answer in recorded time", 3, source="anki", end=stop)])
+        observation = list(study_viewing_events(windows, local))
+        self.assertEqual(self.ledger.ingest(observation), {"inserted": 1, "earned": 15})
+        self.assertEqual(self.ledger.ingest(observation), {"inserted": 0, "earned": 0})
+        replica = Ledger(self.path / "peer.sqlite", clock=lambda: self.now)
+        replica.ingest(study_viewing_events(windows, peer), award=False)
+        old_records, _ = replica.export_evidence(study_viewing=False)
+        records, _ = replica.export_evidence()
+        self.assertEqual(old_records, [])
+        self.assertEqual(self.ledger.ingest_synced(records), {"inserted": 1, "earned": 0})
+        self.assertEqual(self.ledger.study_viewing_cursor(local), stop)
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], 25 * 60)
 
     def test_anki_foreground_study_and_editor_time_share_one_reward_threshold(self):
         meter = ForegroundMeter()

@@ -6,6 +6,7 @@ import {labels,reviewReport} from './review-models.js';
 const recovery=new NetworkRecovery();let pendingSince=0,urgent=false,retryTimer=null,retryUntil=0;
 let port, pending=false, applied='', plan={groups:[],required:false}, profileId='', attemptedDomain=null, lastReadback=0;
 let focusStatus=null,studyCheckKey=null,studyReview=null,reviewRecords=null;
+let studyViewingEnabled=false;
 let continuation=null;
 function pauseFor(url,visitPlan=plan){
   const blockers=visitPlan.groups.filter(group=>denies({groups:[group]},url));
@@ -104,6 +105,7 @@ function connect(){
         focusStatus=response.focus??null;
         studyCheckKey=response.studyCheckKey??null;
         studyReview=response.studyReview??null;
+        studyViewingEnabled=response.studyViewingEnabled===true;
         const next=response.browserPlan;
         const changed=next.fingerprint!==applied;
         if(changed || Date.now()-lastReadback>5000){
@@ -125,7 +127,7 @@ function connect(){
       }catch(e){if(applied)urgent=true;applied='';await chrome.action.setBadgeText({text:'!'});console.error(e);}
       finally{if(port===connection){pending=false;if(urgent)queueMicrotask(()=>void pulse());}}
     });});
-    connection.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(port!==connection)return;port=null;pending=false;focusStatus=null;studyCheckKey=null;studyReview=null;setTimeout(connect,1000);});
+    connection.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(port!==connection)return;port=null;pending=false;focusStatus=null;studyCheckKey=null;studyReview=null;studyViewingEnabled=false;setTimeout(connect,1000);});
     pulse();
   }catch(e){port=null;pending=false;setTimeout(connect,1000);}
 }
@@ -172,6 +174,14 @@ async function pulse(){
         }
       }catch{}
     }
+    let studyViewing=false;
+    const viewingKey=studyViewingEnabled && window.focused && activeTabId!==null && url ? videoKey(url) : null;
+    if(viewingKey && reviewRecords?.some(row=>row.key===viewingKey && row.label==='Study')){
+      try{
+        const playing=await chrome.tabs.sendMessage(activeTabId,{type:'aict-study-playback',url},{frameId:0});
+        studyViewing=playing===true && reviewRecords.some(row=>row.key===viewingKey && row.label==='Study');
+      }catch{}
+    }
     if(port!==connection)return;
     const expectedGate=continuation&&chrome.runtime.getURL('gate.html')+'#'+continuation.request.url;
     const resume=continuation?.tabId===activeTabId && window.focused && tabs[0]?.url===expectedGate?continuation.request:null;
@@ -179,6 +189,7 @@ async function pulse(){
       domain,url,activeTabId,video,focusVersion:8,patternVersion:1,transportVersion:1,blockedDomain:attemptedDomain,
       ...(livePlaying?{livePlaying:true}:{}),
       ...(studyLabelKey?{studyLabelKey}:{}),
+      ...(studyViewing?{studyViewing:true}:{}),
       ...(resume?{continueFocus:resume}:{}),
       ...(studyNavigation?{studyNavigation}:{})});
     attemptedDomain=null;

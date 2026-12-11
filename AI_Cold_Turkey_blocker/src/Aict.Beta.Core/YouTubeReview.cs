@@ -21,6 +21,21 @@ public static partial class YouTubeReview {
     public static string? NavigationKey(string? address)=>address is {} value&&Navigation().Match(value) is {Success:true} match
         ? prefix+match.Groups[1].Value : null;
 
+    public static bool IsPlayback(string? address){
+        if(!Uri.TryCreate(address,UriKind.Absolute,out var uri) || uri.Scheme is not ("https" or "http"))return false;
+        var path=uri.AbsolutePath.Trim('/').Split('/');
+        var host=uri.IdnHost;
+        string? id=null;
+        if(host=="youtu.be" && path is [var shortId])id=shortId;
+        if(host is "youtube.com" or "www.youtube.com" or "m.youtube.com"){
+            if(path is ["watch"])id=uri.Query.TrimStart('?').Split('&')
+                .FirstOrDefault(pair=>pair.StartsWith("v=",StringComparison.Ordinal))?[2..];
+            else if(path is ["shorts" or "live" or "embed", var videoId])id=videoId;
+        }
+        if((host is "youtube-nocookie.com" or "www.youtube-nocookie.com") && path is ["embed",var embedId])id=embedId;
+        return id is not null && Key().IsMatch(prefix+Uri.UnescapeDataString(id));
+    }
+
     public static async Task<VideoStudyMetadata?> ReadMetadata(string key,CancellationToken stop=default){
         if(!Key().IsMatch(key))return null;
         var watch=origin+"/watch?v="+key[prefix.Length..];

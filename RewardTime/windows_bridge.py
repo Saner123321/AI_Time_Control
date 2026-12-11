@@ -26,7 +26,7 @@ def atomic_write(path, contents):
         Path(name).unlink(missing_ok=True)
 
 
-def pipe_call(run_id, command):
+def pipe_call(run_id, command, **fields):
     import win32file
     import win32pipe
 
@@ -34,7 +34,7 @@ def pipe_call(run_id, command):
     win32pipe.WaitNamedPipe(pipe, 1000)
     with closing(win32file.CreateFile(pipe, win32file.GENERIC_READ | win32file.GENERIC_WRITE, 0, None,
                                     win32file.OPEN_EXISTING, 0, None)) as handle:
-        body = json.dumps({"command": command}).encode()
+        body = json.dumps({"command": command, **fields}).encode()
         win32file.WriteFile(handle, struct.pack("<I", len(body)) + body)
 
         def read_exact(count):

@@ -252,7 +252,9 @@ public sealed class Authority:IDisposable {
                         approved=[..approved,video.Key];
                 }
                 state=state with {Usage=RuleEngine.Account(state.Policy,state.Usage,slice,studyVideos:approved.Length==0?null:approved.ToHashSet(StringComparer.Ordinal))};
-                recordActivity?.Invoke(new(state.Policy.TimeZoneId,slice,agent?.ApplicationName));
+                bool studyViewing=known && state.Clock.Trusted && !state.UninstallReady && !TrialExpired
+                    && foreground is {Focused:true,StudyViewing:true};
+                recordActivity?.Invoke(new(state.Policy.TimeZoneId,slice,agent?.ApplicationName){StudyViewing=studyViewing});
             }
         }
         var result=ChangeQueue.TryApply(state,state.Clock.Reading,AgentHealthy);
@@ -355,7 +357,7 @@ public sealed class Authority:IDisposable {
                 if(b.BlockedDomain is {} denied && web.Groups.Any(g=>Plans.Denies(g,denied)))log?.Invoke("WebsiteNavigationDenied",new{browser=b.Browser,domain=PolicyValidation.Domain(denied)});
                 return new(true,"OK","浏览器计划",BrowserPlan:web,BrowserNetwork:networkStates.FirstOrDefault(n=>n.Browser==b.Browser)){
                     Focus=CurrentFocus(),StudyCheckKey=checking,StudyReview=metadata,
-                    FocusContinued=continued};
+                    FocusContinued=continued,StudyViewingEnabled=true};
             }
             if(request.FocusTask is {} focusTask)return UpdateFocusTask(focusTask);
             if(request.FocusReview is {} focusReview)return ReviewFocus(focusReview);
@@ -363,7 +365,7 @@ public sealed class Authority:IDisposable {
             if(request.Command==Command.ExportJson)return new(true,"OK","规则与用量快照",Status(),PolicyJson.Serialize(state));
             if(request.Command==Command.ExportCsv)return new(true,"OK","用量导出；缺口不是零使用。",Status(),UsageExport.ToCsv(state.Policy,state.Usage));
             if(request.Command==Command.RewardStatus)return new Response(true,"OK","奖励规则状态"){Reward=CurrentReward()};
-            if(request.Command is Command.GetActivities or Command.ExportActivityCsv)return new(false,"NOT_CONNECTED","统计存储需由后台服务提供。");
+            if(request.Command is Command.GetActivities or Command.ExportActivityCsv or Command.GetStudyViewing)return new(false,"NOT_CONNECTED","统计存储需由后台服务提供。");
             if(storageFault is not null || state.UninstallReady)return new(false,"UNAVAILABLE",storageFault??"卸载已经获准，正在收尾。",Status());
             if(request.EditToken!=Token)return new(false,"STALE_EDIT","规则已经变化，请重新读取。",Status());
             if(request.Command==Command.UpdateWebsiteAnnotations){var edit=request.Annotations!;Commit(ExceptionCatalog.UpdateAnnotations(state,edit.GroupId,edit.Entries));log?.Invoke("WebsiteAnnotationsUpdated",new{edit.GroupId,entries=edit.Entries.Length});return new(true,"ANNOTATIONS_SAVED","备注和分组已保存；封锁内容与待生效时间保持不变。",Status());}

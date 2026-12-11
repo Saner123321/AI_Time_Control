@@ -223,3 +223,11 @@ def aict_events(rows):
         at = iso_ms(date.fromisoformat(row["day"]).isoformat() + "T00:00:00" + zone)
         identifier = f'{row["day"]}:{row["zone"]}:{row["kind"]}:{row["target"]}'
         yield Event("aict", identifier, "usage", at, min(DAY, row["knownTicks"] // 10_000))
+
+
+def study_viewing_events(rows, device):
+    for row in rows:
+        start, end = row["startMs"], row["endMs"]
+        if type(start) is not int or type(end) is not int or not 0 < start < end:
+            raise ValueError("学习视频播放区间无效")
+        yield Event("aict_study", f"{device}:{start}:{end}", "focus", end, end - start, device)

@@ -141,6 +141,22 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     await listener({ok:true,browserPlan:labeledPlan});
     await pulse();
     assert.equal(messages.at(-1).studyLabelKey,manualKey,'the current URL carries its Study label without waiting for video metadata');
+    assert.equal(messages.at(-1).studyViewing,undefined);
+    let playbackChecks=0;
+    chrome.tabs.sendMessage=async(_tab,message)=>{
+      assert.deepEqual(message,{type:'aict-study-playback',url:manualStudy});
+      playbackChecks++;
+      return true;
+    };
+    await listener({ok:true,browserPlan:labeledPlan,studyViewingEnabled:true});
+    await pulse();
+    assert.equal(messages.at(-1).studyViewing,true);
+    activeUrl=study;
+    await listener({ok:true,browserPlan:labeledPlan,studyViewingEnabled:true});
+    await pulse();
+    assert.equal(messages.at(-1).studyViewing,undefined);
+    assert.equal(playbackChecks,1,'a Mixed classification never requests reward playback proof');
+    activeUrl=manualStudy;
     await listener({ok:true,browserPlan:{...labeledPlan,fingerprint:'manual-study-hard',
       groups:[labeledQuota,{...bili,reasons:['WeeklySchedule']}] }});
     const stillHard=(await gate(manualStudy));

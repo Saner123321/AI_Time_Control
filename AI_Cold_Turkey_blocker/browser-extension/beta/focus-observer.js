@@ -7,10 +7,10 @@
     const box = node.getBoundingClientRect();
     return box.width >= 180 && box.height >= 100 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
   };
-  const playing = (fullscreen = null) =>
+  const playing = (fullscreen = null, minimumReadyState = 2) =>
     Array.from(document.querySelectorAll('video')).some(player =>
       (!fullscreen || fullscreen.contains(player)) && visible(player) &&
-      player.readyState >= 2 && !player.paused && !player.ended && !player.seeking);
+      player.readyState >= minimumReadyState && !player.paused && !player.ended && !player.seeking);
   const listing = () => location.hostname === 'search.bilibili.com'
     || (location.hostname === 'space.bilibili.com' && /(?:^|\/)favlist(?:\/|$)/i.test(location.pathname));
   function pausePreview(player) {
@@ -19,6 +19,13 @@
   addEventListener('play', event => pausePreview(event.target), true);
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'aict-study-playback') {
+      const address = new URL(location.href);
+      address.hash = '';
+      const showingAd = document.querySelector('#movie_player.ad-showing, #movie_player.ad-interrupting');
+      return reply(address.href === message.url && document.visibilityState === 'visible' && !showingAd &&
+        playing(document.fullscreenElement, 3));
+    }
     if (message?.type === 'aict-live-playback') {
       const room = location.hostname === 'live.bilibili.com' && /^\/(\d{1,18})\/?$/.exec(location.pathname);
       return reply(room && document.visibilityState === 'visible' && playing(document.fullscreenElement) ? room[1] : null);

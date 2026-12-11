@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="honor-study-label-v45";public const string Release="0.27.4";}
-public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus}
+public static class ComponentVersion {public const string Revision="study-viewing-rewards-v48";public const string Release="0.27.4";}
+public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus,GetStudyViewing}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
     public bool IdentityPending {get;init;}
@@ -20,6 +20,7 @@ public sealed record BrowserSample(string Browser,string ProfileId,string Applie
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public int FocusVersion {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyNavigation {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyLabelKey {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool StudyViewing {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public FocusContinuation? ContinueFocus {get;init;}
 }
 public sealed record Request {
@@ -37,7 +38,9 @@ public sealed record Request {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public FocusReview? FocusReview {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DeviceSyncRequest? Sync {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public long StudyViewingSince {get;init;}
     public void Validate() {
+        if(StudyViewingSince<0 || StudyViewingSince!=0 && Command!=Command.GetStudyViewing)throw new ArgumentException("学习视频游标无效。");
         if((Command==Command.DeviceSync)!=(Sync is not null))throw new ArgumentException("同步请求字段无效。");
         Sync?.Validate();
         if(Version!=1 || !Enum.IsDefined(Command))throw new ArgumentException("协议版本或请求类型无效。");
@@ -51,6 +54,9 @@ public sealed record Request {
         if(Browser is {StudyLabelKey:{} label} labeled
             && (labeled.ActiveTabId is null || BilibiliPlayback.StudyVideoKey(labeled.Url)!=label))
             throw new ArgumentException("学习分类与前台视频不一致。");
+        if(Browser is {StudyViewing:true} viewing && (!viewing.Focused || viewing.ActiveTabId is null
+            || BilibiliPlayback.StudyVideoKey(viewing.Url) is null && !YouTubeReview.IsPlayback(viewing.Url)))
+            throw new ArgumentException("学习播放样本与前台标签页不一致。");
         if(Browser is {} sample && (sample.FocusVersion is <0 or >8 || sample.ActiveTabId is <0 || sample.Video is {} video && sample.ActiveTabId!=video.TabId))throw new ArgumentException("前台标签页不一致。");
         if(Browser is {LivePlaying:true} live && (live.ActiveTabId is null || !BilibiliPlayback.IsLiveRoom(live.Url)))throw new ArgumentException("直播播放样本与标签页不一致。");
         if((Command==Command.ManualViewingPulse)!=(ManualViewing is not null))throw new ArgumentException("观看采集请求字段无效。");
@@ -77,6 +83,8 @@ public sealed record Response(bool Ok,string Code,string Message,Status? Status=
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyCheckKey {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public StudyReviewMetadata? StudyReview {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public FocusContinuationResult? FocusContinued {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool StudyViewingEnabled {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public ImmutableArray<StudyViewingInterval>? StudyViewing {get;init;}
 }
 public sealed record BrowserNetworkState(string Browser,bool Confirmed,bool Restricted,string Reason,long Generation,DateTimeOffset? RestrictedSinceUtc=null,DateTimeOffset? ReleasedUtc=null);
 public sealed record UsageRow(Guid GroupId,string Name,long UsedTicks,long? LimitTicks,bool HasGap,bool QuotaWindowActive=true,string QuotaWindowLabel="每日 00:00—24:00",Guid? QuotaSlotId=null,long KnownTicks=0,long GapChargedTicks=0,bool GapEstimated=false,bool GapChargeComplete=true);

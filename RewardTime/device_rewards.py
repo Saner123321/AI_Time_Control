@@ -355,6 +355,7 @@ class DeviceRewards:
             results = {}
             acknowledgements = [self.collect_peer(pairing, device, results) for device in peers]
             account = self.ledger.snapshot()
+            account["study_viewing_sync"] = True
             if self.bridge is not None:
                 account.update(windows_redeem=True, windows_results=results)
             self.publish(pairing, account)
@@ -363,7 +364,8 @@ class DeviceRewards:
                            else "已合并平板记录，等待平板确认余额" if seen else "本机奖励已发布，等待平板接收")
         else:
             primary = self.accept_primary(pairing, primaries[0]) if len(primaries) == 1 else None
-            events, spent = self.ledger.export_evidence()
+            supports_study = self.cached and self.cached["data"].get("study_viewing_sync") is True
+            events, spent = self.ledger.export_evidence(study_viewing=bool(supports_study))
             ack = {key: self.cached[key] for key in ("device", "at")} if self.cached else None
             frame = {"events": events, "spent_before_pairing": spent, "ack": ack}
             record = self.outbox(pairing)

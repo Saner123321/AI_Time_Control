@@ -40,6 +40,19 @@ test('metadata reader binds playback to current visible video and suppresses lis
   assert.equal(get().playing,true);
   assert.equal(get().title,'Excel 函数教程');
   assert.equal(get().tags,'Excel');
+  const studyPlaying=(url)=>{
+    let result;
+    listener.message({type:'aict-study-playback',url},{id:'own'},data=>{result=data;});
+    return result;
+  };
+  assert.equal(studyPlaying(first+'?from=search'),true);
+  assert.equal(studyPlaying(second),false);
+  player.paused=true;
+  assert.equal(studyPlaying(first+'?from=search'),false);
+  player.paused=false;
+  player.seeking=true;
+  assert.equal(studyPlaying(first+'?from=search'),false);
+  player.seeking=false;
   context.location=new URL(second);
   assert.equal(get().description,'','old description must not attach to a changed video');
   assert.equal(get().title,'','old title must not attach to a changed video');
@@ -47,6 +60,7 @@ test('metadata reader binds playback to current visible video and suppresses lis
   assert.equal(get().playing,true);
   doc.visibilityState='hidden';
   assert.equal(get(),null);
+  assert.equal(studyPlaying(second),false);
   doc.visibilityState='visible';
   context.location=new URL('https://search.bilibili.com/all?keyword=fixture');
   assert.equal(get(),null);

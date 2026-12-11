@@ -28,6 +28,7 @@ SOURCES = {
     "macrodroid": ("focus", "configured_timer"),
     "todoist": (None, "declared"),
     "aict": ("usage", "device_observed"),
+    "aict_study": ("focus", "device_observed"),
 }
 
 
@@ -251,12 +252,17 @@ class Ledger:
 
         return self.ingest_rows(checked())
 
-    def export_evidence(self):
+    def study_viewing_cursor(self, device):
+        with self.transaction() as (db, _):
+            return db.execute("SELECT coalesce(max(at),0) FROM event WHERE task=? AND source='aict_study'",
+                              (digest(f"aict_study:{device}"),)).fetchone()[0]
+
+    def export_evidence(self, *, study_viewing=True):
         with self.transaction() as (db, now):
             evidence = db.execute("""
                 SELECT id,source,kind,at,duration,task FROM event
-                WHERE source!='aict' AND at>=? AND at<=? ORDER BY at,id
-                """, (day_start(now) - LIFETIME, now))
+                WHERE source!='aict' AND (? OR source!='aict_study') AND at>=? AND at<=? ORDER BY at,id
+                """, (study_viewing, day_start(now) - LIFETIME, now))
             return [tuple(row) for row in evidence], db.execute("SELECT EXISTS(SELECT 1 FROM redemption)").fetchone()[0] != 0
 
     def ingest_rows(self, records, *, award=True):

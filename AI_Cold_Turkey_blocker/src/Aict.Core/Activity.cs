@@ -1,6 +1,9 @@
 using System.Collections.Immutable;
 namespace Aict.Core;
-public sealed record ActivityFrame(string TimeZoneId,UsageSlice Slice,string? ApplicationName);
+public sealed record ActivityFrame(string TimeZoneId,UsageSlice Slice,string? ApplicationName) {
+    public bool StudyViewing {get;init;}
+}
+public sealed record StudyViewingInterval(long StartMs,long EndMs);
 public sealed record ActivityCounter(string Day,string Zone,string Kind,string Target,string Name,long KnownTicks,long UnknownTicks);
 public static class ActivityAccounting {
     public static ImmutableArray<ActivityCounter> Expand(ActivityFrame frame){

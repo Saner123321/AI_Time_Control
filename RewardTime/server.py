@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from adapters import aict_events, anki_card_events, current_anki_events, latest_anki_profile, macro_events, todoist_events
+from adapters import study_viewing_events
 from anki_foreground import collect_foreground
 from device_rewards import DeviceRewards
 from ledger import Ledger, Refusal
@@ -68,6 +69,13 @@ class Host:
         if self.device_rewards:
             self.device_rewards.require_authority()
 
+    def study_viewing(self):
+        device = self.bridge.run_id
+        response = pipe_call(device, "GetStudyViewing", studyViewingSince=self.ledger.study_viewing_cursor(device))
+        if not response.get("ok"):
+            raise OSError("专注计划未提供学习视频区间")
+        return study_viewing_events(response["studyViewing"], device)
+
     def pump(self, anki, anki_root, auto_anki, token, macro, macro_pattern, interval=60):
         last_todoist = None
         while not self.stop.is_set():
@@ -82,6 +90,7 @@ class Host:
                 sources["MacroDroid"] = lambda: macro_events(macro.read_text(encoding="utf-8-sig").splitlines(), macro_pattern)
             if self.bridge:
                 sources["专注计划"] = lambda: aict_events(pipe_call(self.bridge.run_id, "GetActivities")["activities"])
+                sources["学习视频"] = self.study_viewing
             now = time.monotonic()
             if token and (last_todoist is None or now - last_todoist >= 300):
                 sources["Todoist"] = lambda: todoist_events(token)
