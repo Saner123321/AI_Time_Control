@@ -103,11 +103,11 @@ class Host:
     def account(self):
         snapshot = self.ledger.snapshot()
         device = self.device_rewards
-        if device and not device.authoritative:
+        if device and not device.display_local_account:
             if shared := device.shared_account():
                 snapshot = shared
             else:
-                snapshot.update(balance=0, earned_today=0, tasks=[], active=[], audit=[])
+                snapshot.update(balance=None, earned_today=None, focus_seconds=None, tasks=[], active=[], audit=[])
         state = self.bridge.status() if self.bridge else {}
         snapshot["sync"] = self.sync.copy()
         mode = device.mode if device else "standalone"
@@ -200,6 +200,9 @@ def handler(host, *, android_token):
                 return
             if self.path == "/v1/account":
                 snapshot = host.account()
+                if snapshot["balance"] is None:
+                    self.send({"error": "奖励余额暂不可用，请检查专注计划同步状态"}, HTTPStatus.SERVICE_UNAVAILABLE)
+                    return
                 snapshot = {key: snapshot[key] for key in ("balance", "earned_today", "cap", "focus_seconds")}
                 self.send(snapshot)
                 return

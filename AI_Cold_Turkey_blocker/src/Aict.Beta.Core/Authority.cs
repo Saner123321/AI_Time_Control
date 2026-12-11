@@ -44,7 +44,11 @@ public sealed class Authority:IDisposable {
     }
     public static EngineSnapshot Initial(IClock clock)=>new(){Policy=new(){ChangeDelay=TimeSpan.Zero},Clock=new(clock.UtcNow,true),ServiceAnchor=new(clock.BootId,clock.Uptime,true){AwakeMilliseconds=clock.AwakeMilliseconds}};
     bool AgentHealthy=>clock.Uptime-lastAgent<=3500;
-    RewardBridgeStatus? CurrentReward()=>rewardWindows()?.Status(state,AgentHealthy && storageFault is null && !TrialExpired);
+    DateOnly? peerPruneDay;
+    RewardBridgeStatus? CurrentReward(){
+        bool rewardAvailable=storageFault is null&&!TrialExpired;
+        return rewardWindows()?.Status(state,AgentHealthy&&rewardAvailable,allowExistingGrant:rewardAvailable);
+    }
     string Token=>PolicyJson.Sha256(PolicyJson.Fingerprint(state.Policy)+"/"+state.Pending?.Id+"/"+PolicyJson.Serialize(state.Applications)+"/"+state.UninstallReady);
     void Validate(PolicyConfiguration p) {
         PolicyValidation.Validate(p);if(p.Groups.Count(g=>g.ApplicationMode==TargetMode.AllowSelected)>8)throw new ArgumentException("应用白名单规则最多8组。");
@@ -185,6 +189,19 @@ public sealed class Authority:IDisposable {
         var start=state.Clock.EffectiveUtc;state=state with {Clock=state.Clock.Advance(clock.UtcNow,TimeSpan.FromMilliseconds(elapsed))};
         Health(elapsed,active);
         if(storageFault is not null)return;
+        if(state.Clock.Trusted) {
+            var today=RuleEngine.Day(state.Policy,state.Clock.EffectiveUtc);
+            if(peerPruneDay!=today){
+                peerPruneDay=today;
+                var pruned=DeviceSync.PrunePeers(state.Usage,today);
+                if(pruned!=state.Usage){
+                    int removed=state.Usage.PeerAccounts!.Values.Sum(accounts=>accounts.Count)
+                        -(pruned.PeerAccounts?.Values.Sum(accounts=>accounts.Count)??0);
+                    Commit(state with{Usage=pruned});
+                    Trace("ExpiredPeerUsagePruned",new{removed});
+                }
+            }
+        }
         EnsureContinuousFocus();
         if(state.Focus is {} focusSession && focusSession.LockedUntilUtc is not null && !AdaptiveFocus.Locked(focusSession,state.Clock.Reading)){
             Commit(state with {Focus=focusSession with {LockedUntilUtc=null,StudyPages=default}});
@@ -293,7 +310,10 @@ public sealed class Authority:IDisposable {
                 var merged=DeviceSync.Merge(state,sync,AgentHealthy);
                 if(merged.Snapshot!=state)Commit(merged.Snapshot);
                 var outgoing=DeviceSync.Export(state,sync.DeviceId,sync.PublishRules,revision);
-                return new(true,merged.Code,DeviceSync.Message(merged.Code)){Sync=outgoing};
+                string notice=sync.Incoming?.Accounts.Values.Any(row=>row.HasGap||row.GapChargedTicks>0)==true
+                    && merged.Code is not ("SYNC_TIME_ZONE" or "SYNC_DEVICE_LIMIT" or "SYNC_USAGE_LIMIT")
+                    ? " 另一设备的失联扣时只在其本机生效。" : "";
+                return new(true,merged.Code,DeviceSync.Message(merged.Code)+notice){Sync=outgoing};
             }
             if(request.Command is Command.AgentPulse or Command.BrowserPulse) {
                 if(!trustedAgent)return new(false,"UNAUTHORIZED","该接口仅供受保护的采集组件使用。");

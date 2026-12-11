@@ -135,7 +135,10 @@ public sealed class RewardWindowsTests
         var signed = Sign(key, rule.Id, quota);
         json = PolicyJson.Serialize(signed);
         Assert.AreEqual(TimeSpan.FromMinutes(10).Ticks, bridge.Status(state, true).BonusFor(rule.Id));
-        Assert.AreEqual(0L, bridge.Status(state, false).BonusFor(rule.Id));
+        var agentMissing = bridge.Status(state, false);
+        Assert.AreEqual(TimeSpan.FromMinutes(10).Ticks, agentMissing.BonusFor(rule.Id));
+        Assert.IsFalse(agentMissing.Quota!.CanRedeem);
+        Assert.AreEqual(0L, bridge.Status(state, false, allowExistingGrant:false).BonusFor(rule.Id));
         Assert.IsNull(bridge.Status(state with { Clock = new(clock.UtcNow, false) }, true).Quota);
         Assert.AreEqual(0L, bridge.Status(state with { Clock = new(clock.UtcNow.AddDays(1), true) }, true).BonusFor(rule.Id));
         Assert.IsNull(pinned.Status(Exhausted(clock, rule with { WebsiteDomains = ["another.example"] }), true).Quota);

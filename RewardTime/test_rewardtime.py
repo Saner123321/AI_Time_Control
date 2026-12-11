@@ -224,6 +224,29 @@ class RewardTests(unittest.TestCase):
             devices.append(DeviceRewards(local, root, config, device.hex, bridge))
         return devices
 
+    def test_unreadable_pairing_does_not_show_a_fake_zero_balance(self):
+        primary, secondary = self.paired_devices()
+        self.ledger.ingest([self.log("focus", 25)])
+        primary.settings_path.rename(primary.settings_path.with_suffix(".parked"))
+        primary.read_settings()
+        primary_host = Host(self.ledger, device_rewards=primary)
+        snapshot = primary_host.account()
+        self.assertGreater(snapshot["balance"], 0)
+        self.assertEqual(snapshot["balance"], self.ledger.snapshot()["balance"])
+        self.assertEqual(snapshot["windows"]["mode"], "unavailable")
+        self.assertFalse(snapshot["windows"]["eligible"])
+        with self.assertRaises(Refusal):
+            primary.require_authority()
+        secondary_host = Host(secondary.ledger, device_rewards=secondary)
+        self.assertIsNone(secondary_host.account()["balance"])
+        primary.settings_path.write_text('{"folder":"ignored","pairingKey":null}', encoding="utf-8")
+        primary.read_settings()
+        self.assertEqual(primary_host.account()["balance"], snapshot["balance"])
+        primary.settings_path.with_suffix(".parked").replace(primary.settings_path)
+        primary.read_settings()
+        self.assertEqual(primary_host.account()["balance"], snapshot["balance"])
+        self.assertTrue(primary.authoritative)
+
     def test_reward_sync_merges_evidence_and_shares_authoritative_balance(self):
         primary, secondary = self.paired_devices()
         host = Host(secondary.ledger, device_rewards=secondary)

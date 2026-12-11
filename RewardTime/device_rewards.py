@@ -44,6 +44,8 @@ class Pairing:
 
 def read_pairing(path):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict) or not isinstance(data.get("folder"), str) or not isinstance(data.get("pairingKey"), str):
+        raise ValueError("现有专注计划配对设置无效")
     folder = Path(data["folder"])
     key = base64.b64decode(data["pairingKey"].strip(), validate=True)
     primary = data["publishRules"]
@@ -137,6 +139,7 @@ class DeviceRewards:
         self.request_lock = Lock()
         self.pairing = None
         self.mode = "standalone"
+        self.last_configured_mode = None
         self.cached = None
         self.previous = None
         self.published = 0
@@ -165,11 +168,17 @@ class DeviceRewards:
             self.received.clear()
             self.conflict = False
             self.cached = self.read_cache(configuration) if not configuration.primary else None
+        self.last_configured_mode = configuration.mode
         self.mode = "unavailable" if self.conflict else configuration.mode
 
     @property
     def authoritative(self):
         return self.mode in {"standalone", "primary"}
+
+    @property
+    def display_local_account(self):
+        return self.authoritative or (self.mode == "unavailable"
+            and self.last_configured_mode == "primary" and not self.conflict)
 
     def require_authority(self):
         self.read_settings()

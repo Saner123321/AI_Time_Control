@@ -63,14 +63,14 @@ public sealed class RewardWindows
         }
     }
 
-    public RewardBridgeStatus Status(EngineSnapshot snapshot, bool healthy)
+    public RewardBridgeStatus Status(EngineSnapshot snapshot, bool healthy, bool allowExistingGrant = true)
     {
         var group = snapshot.Policy.Groups.FirstOrDefault(rule => rule.Id == configuration.GroupId);
         return new(configuration.GroupId, configuration.LeasePath, configuration.PublicKeyPem,
-            group is null ? null : Quota(snapshot, group, healthy));
+            group is null ? null : Quota(snapshot, group, healthy, allowExistingGrant));
     }
 
-    RewardQuotaStatus? Quota(EngineSnapshot snapshot, RuleGroup group, bool healthy)
+    RewardQuotaStatus? Quota(EngineSnapshot snapshot, RuleGroup group, bool healthy, bool allowExistingGrant)
     {
         var fingerprint = Fingerprint(group);
         if (!snapshot.Clock.Trusted || !SupportsRule(group)
@@ -84,7 +84,7 @@ public sealed class RewardWindows
             string periodKey = PolicyJson.Sha256(PolicyJson.Serialize(new { fingerprint, spec.Id, period.StartUtc, period.EndUtc }));
             var grant = Verify(periodKey);
             long baseTicks = spec.Limit.Ticks;
-            long bonus = healthy && !account.UnresolvedGap && grant is {} value
+            long bonus = allowExistingGrant && !account.UnresolvedGap && grant is {} value
                 ? checked(Math.Max(0, Math.Min(value.Baseline, account.ChargedTicks) - baseTicks)
                     + value.Minutes * TimeSpan.TicksPerMinute) : 0;
             var reasons = RuleEngine.ActivationReasons(snapshot.Policy, group, snapshot.Usage, snapshot.Clock.Reading,

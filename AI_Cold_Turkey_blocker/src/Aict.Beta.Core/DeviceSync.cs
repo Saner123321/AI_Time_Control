@@ -45,7 +45,8 @@ public static class DeviceSync {
         var groups=state.Policy.Groups.Where(g=>g.WebsiteMode!=TargetMode.None).ToArray();
         var ids=groups.Select(g=>g.Id.ToString("N")).ToHashSet(StringComparer.Ordinal);
         var today=RuleEngine.Day(state.Policy,state.Clock.EffectiveUtc);
-        var accounts=state.Usage.Accounts.Where(p=>ids.Contains(p.Key[..32]) && Recent(p.Key,today)).ToImmutableDictionary();
+        var accounts=state.Usage.Accounts.Where(p=>p.Value.KnownTicks>0&&ids.Contains(p.Key[..32])&&Recent(p.Key,today))
+            .ToImmutableDictionary(p=>p.Key,p=>new DailyUsage(p.Value.KnownTicks));
         return new(deviceId,revision,state.Policy.TimeZoneId,accounts,publish
             ? groups.Select(g=>g with{ApplicationMode=TargetMode.None,ApplicationIds=[],ApplicationExceptions=[]}).ToImmutableArray()
             : null);
@@ -109,6 +110,16 @@ public static class DeviceSync {
 
     static bool Recent(string key,DateOnly today) =>
         DeviceSyncFrame.AccountDay(key) is {} day && day.DayNumber>=today.DayNumber-2&&day.DayNumber<=today.DayNumber+1;
+
+    internal static UsageLedger PrunePeers(UsageLedger usage,DateOnly today) {
+        if(usage.PeerAccounts is not {} peers)return usage;
+        var remaining=peers;
+        foreach(var (id,accounts) in peers) {
+            var recent=accounts.RemoveRange(accounts.Keys.Where(key=>!Recent(key,today)));
+            remaining=recent.IsEmpty?remaining.Remove(id):remaining.SetItem(id,recent);
+        }
+        return remaining==peers?usage:usage with{PeerAccounts=remaining.IsEmpty?null:remaining};
+    }
 
     public static string Message(string code)=>code switch {
         "SYNC_RULES_APPLIED"=>"本机已应用收到的网站规则，并合并收到的用量。",

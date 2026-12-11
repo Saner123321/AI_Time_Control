@@ -129,9 +129,12 @@ internal sealed class RewardWindow : Window
     {
         var state = await client.Call("account");
         var windows = state.GetProperty("windows");
-        int balance = state.GetProperty("balance").GetInt32();
-        int focus = state.GetProperty("focus_seconds").GetInt32();
-        summary.Text = $"余额 {balance} 分钟　今日获得 {state.GetProperty("earned_today").GetInt32()} 分钟　有效专注 {focus / 60} 分 {focus % 60} 秒";
+        int? balance = state.GetProperty("balance") is { ValueKind: JsonValueKind.Number } amount ? amount.GetInt32() : null;
+        if (balance is null) summary.Text = "奖励余额暂不可用，等待主设备同步。";
+        else {
+            int focus = state.GetProperty("focus_seconds").GetInt32();
+            summary.Text = $"余额 {balance} 分钟　今日获得 {state.GetProperty("earned_today").GetInt32()} 分钟　有效专注 {focus / 60} 分 {focus % 60} 秒";
+        }
         sync.Text = string.Join("　", state.GetProperty("sync").EnumerateObject().Select(source => $"{source.Name} · {source.Value.GetString()}"));
         bool pending = windows.TryGetProperty("pending", out var pendingField) && pendingField.GetBoolean();
         long remaining = windows.TryGetProperty("reward_remaining_ticks", out var ticks) ? ticks.GetInt64() : 0;
@@ -152,8 +155,8 @@ internal sealed class RewardWindow : Window
             : mode == "secondary" && !remoteReady ? "等候主设备同步支持平板兑换的版本。"
             : ready ? $"{group ?? "已绑定规则"}的额度已用完，可以兑换。" : $"{group ?? "已绑定规则"}当前没有可兑换的额度封锁。";
         bind.IsEnabled = supported && mode != "unavailable" && options.Length != 0 && !pending && remaining == 0;
-        redeem.IsEnabled = ready && !pending && balance >= 10;
-        minutes.IsReadOnly = balance <= 60;
+        redeem.IsEnabled = ready && !pending && balance is >= 10;
+        minutes.IsReadOnly = balance is null or <= 60;
         if (minutes.IsReadOnly) minutes.Text = "10";
         audit.ItemsSource = state.GetProperty("audit").EnumerateArray().Select(FormatAudit).ToArray();
         string? selected = (tasks.SelectedItem as RewardTask)?.Event;

@@ -117,7 +117,7 @@ public partial class MainWindow : Window {
         var used=bounded.Where(u=>u.GroupId==editing?.Id).OrderByDescending(u=>u.QuotaWindowActive).FirstOrDefault()
             ??bounded.OrderByDescending(u=>u.QuotaWindowActive).FirstOrDefault();
         if(used is {LimitTicks:{} limit})UsageText.Text+="\n"+used.Name+" · "+used.QuotaWindowLabel+"\n本周期已用 "+QuotaDuration(used.UsedTicks)+" / "+QuotaDuration(limit)+(used.QuotaWindowActive?"":"\n当前在额度时段外");
-        if(used?.HasGap==true)UsageText.Text+=used.GapChargeComplete?"\n包含失联扣时 "+TimeSpan.FromTicks(used.GapChargedTicks).TotalSeconds.ToString("0.#")+" 秒"+(used.GapEstimated?"（旧记录保守估算）":""):"\n旧版缺口尚待换算";
+        if(used?.HasGap==true)UsageText.Text+=used.GapChargeComplete?"\n包含本机失联扣时 "+TimeSpan.FromTicks(used.GapChargedTicks).TotalSeconds.ToString("0.#")+" 秒"+(used.GapEstimated?"（旧记录保守估算）":""):"\n旧版缺口尚待换算";
         foreach(var slot in quotaSlots)slot.ShowUsage(status.Usage.FirstOrDefault(u=>u.GroupId==editing?.Id && (u.QuotaSlotId==slot.Id || slot.Legacy && u.QuotaSlotId is null)));
         var execution=status.Execution;var web=status.Websites;
         ExecutionText.Text=execution.Fault is {} problem?"应用执行异常："+(problem.Length>120?problem[..120]+"…（请导出诊断）":problem):execution.Confirmed?"应用策略已确认 · 拒绝 "+execution.Denied.Length+" / 白名单组 "+execution.AllowGroups:"应用策略：等待确认";
