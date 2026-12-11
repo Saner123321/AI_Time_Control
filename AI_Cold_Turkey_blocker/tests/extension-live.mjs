@@ -109,6 +109,25 @@ try{
       throw Error('Bilibili conversation did not open directly with its fragment');
     }
     result.cases.push({bilibiliMessageExceptionDirect:true,conversationFragmentPreserved:true});
+    const fromCreator=messageOrigin+'?spm_id_from=333.788.upinfo.detail.click#whisper/mid123';
+    await cdp('Fetch.enable',{patterns:[{urlPattern:messageOrigin+'*',requestStage:'Request'},{urlPattern:base+'/*',requestStage:'Request'}]},ps);
+    await nav('/creator-profile',true);
+    await run(`document.body.innerHTML='<a href="${fromCreator}">发消息</a>'`,ps);
+    requests=[];navigations=[];
+    await run('document.querySelector("a").click()',ps);
+    let opened=false;
+    for(let i=0;i<40;i++){
+      const r=await run('({url:location.href,title:document.title})',ps);
+      opened=r.result?.value?.url===fromCreator&&r.result?.value?.title==='AICT fixture';
+      if(opened)break;
+      await sleep(150);
+    }
+    const gateVisits=navigations.filter(n=>n.session===ps&&n.url.startsWith('chrome-extension://')).length;
+    if(!opened||gateVisits>1||!requests.includes('/?spm_id_from=333.788.upinfo.detail.click')){
+      result.messageLinkDebug={page:(await run('location.href',ps)).result?.value,gateVisits,requests};
+      throw Error('Creator message link did not open or looped through the gate');
+    }
+    result.cases.push({creatorMessageLinkOpened:true,gateVisits});
     await cdp('Fetch.disable',{},ps);
   }
   result.passed=true;result.browser=await cdp('Browser.getVersion');

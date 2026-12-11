@@ -63,6 +63,10 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.equal(session.length,1);assert.deepEqual(session[0].condition.tabIds,[1]);
     assert.equal(new RegExp(session[0].condition.regexFilter).test('https://example.com/allowed?tracking=1'),true);
     assert.equal(new RegExp(session[0].condition.regexFilter).test('https://example.com/blocked'),false);
+    const grantPattern=new RegExp(session[0].condition.regexFilter);
+    assert.equal(grantPattern.test('https://example.com/allowed?tracking=1#position'),true);
+    assert.equal(grantPattern.test('https://example.com/allowed?tracking=2#position'),false);
+    assert.equal(grantPattern.test('https://example.com/blocked#position'),false);
     const originalGrant=session[0].id;
     assert.equal((await gate('https://example.com/allowed?tracking=1#position')).url,'https://example.com/allowed?tracking=1#position');
     activeUrl='https://example.com/allowed?tracking=1';

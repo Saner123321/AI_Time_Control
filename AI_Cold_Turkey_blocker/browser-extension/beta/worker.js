@@ -312,7 +312,8 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     const studyApproved=!!video&&(plan.groups.some(g=>g.studyVideos?.includes(video))||labeledException&&previous?.label==='Study');
     const key=sender.tab.id+'|'+u.href;if(grants.has(key))return {known:true,blocked:false,url:target,studyApproved,searchedMixedApproved};
     const remove=[];if(grants.size>=256){const [k,grant]=grants.entries().next().value;grants.delete(k);remove.push(grant.id);}
-    const id=nextGrant++;const rule={id,priority:2000,action:{type:'allow'},condition:{tabIds:[sender.tab.id],regexFilter:'^'+u.href.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$',isUrlFilterCaseSensitive:true,resourceTypes:['main_frame','sub_frame']}};
+    // Policy checks ignore fragments, but Chromium includes them when matching navigation rules.
+    const id=nextGrant++;const rule={id,priority:2000,action:{type:'allow'},condition:{tabIds:[sender.tab.id],regexFilter:'^'+u.href.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:#.*)?$',isUrlFilterCaseSensitive:true,resourceTypes:['main_frame','sub_frame']}};
     await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:remove,addRules:[rule]});
     const readback=await chrome.declarativeNetRequest.getSessionRules();if(!readback.some(r=>normalized([r])===normalized([rule])))throw Error('页面放行规则读回失败');
     grants.set(key,{id,url:u.href});return {known:true,blocked:false,url:target,studyApproved,searchedMixedApproved};
