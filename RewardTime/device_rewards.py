@@ -14,7 +14,7 @@ import zlib
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from ledger import DAY, HASHED_ID, MINUTE, Refusal, day_start, now_ms
+from ledger import DAY, HASHED_ID, MAX_WINDOWS_GRANT, MINUTE, Refusal, day_start, now_ms
 from windows_bridge import atomic_write
 
 
@@ -124,7 +124,7 @@ def check_order(order, now):
     accepted = order.get("accepted")
     if accepted is not None and (not isinstance(accepted, str) or not DEVICE_ID.fullmatch(accepted)):
         raise ValueError("上一笔兑换的编号无效")
-    for key, lower, upper in (("minutes", 1, 8 * 1440), ("used", 0, 32 * DAY * 10_000), ("ends", 1, now + 26 * 60 * MINUTE)):
+    for key, lower, upper in (("minutes", 1, MAX_WINDOWS_GRANT), ("used", 0, 32 * DAY * 10_000), ("ends", 1, now + 26 * 60 * MINUTE)):
         if type(order.get(key)) is not int or not lower <= order[key] <= upper:
             raise ValueError("兑换请求的时段或分钟数无效")
     if "accepted" not in order:
@@ -271,7 +271,8 @@ class DeviceRewards:
         state["balance"] = sum(minutes for expires, minutes in state["expiries"] if expires > now)
         state["active"] = [receipt for receipt in state["active"] if receipt["until"] > now]
         if state["day"] != day_start(now):
-            state.update(earned_today=0, focus_seconds=0, sources=[])
+            state.update(earned_today=None, focus_seconds=None, regular_today=None, bonus_today=None,
+                         daily_rule=None, sources=[])
         return state
 
     def cache_path(self, pairing):

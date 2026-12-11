@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from adapters import anki_card_events, anki_events, current_anki_events, macro_events, todoist_events, aict_events
 from anki_foreground import ForegroundMeter, HOME_GRACE, Sample, SOURCE
 from device_rewards import DeviceRewards, POLICY_CONTEXT, pack_bytes, read_pairing, reward_path
-from ledger import DAY, MINUTE, TICKS_PER_MINUTE, Event, Ledger, QuotaRedemption, Refusal, iso_ms
+from ledger import DAY, MINUTE, TICKS_PER_MINUTE, Event, Ledger, QuotaRedemption, Refusal, day_start, iso_ms
 from server import Host, ThreadingHTTPServer, handler
 from windows_bridge import WindowsBridge
 
@@ -93,13 +93,61 @@ class RewardTests(unittest.TestCase):
 
     def test_spending_custom_strict_boundary(self):
         self.ledger.ingest([self.log("day1", 240), self.log("day2", 240, day=1)])
-        self.assertEqual(self.ledger.snapshot()["balance"], 120)
-        self.ledger.redeem("windows", "custom", 60)
-        self.now += 60 * MINUTE
+        self.assertEqual(self.ledger.snapshot()["balance"], 140)
+        self.ledger.redeem("windows", "custom", 80)
+        self.now += 80 * MINUTE
         with self.assertRaises(Refusal): self.ledger.redeem("windows", "minimum-balance", 5)
         with self.assertRaises(Refusal): self.ledger.redeem("curbox", "android-custom", 15)
         self.ledger.redeem("windows", "fixed", 10)
         self.assertEqual(self.ledger.snapshot()["balance"], 50)
+
+    def test_daily_difficulty_and_bonus_follow_yesterdays_progress(self):
+        yesterday = day_start(self.now)
+        self.assertEqual(self.ledger.ingest([self.log("first-full-day", 150)])["earned"], 70)
+        full = self.ledger.snapshot()
+        self.assertEqual((full["regular_today"], full["bonus_today"], full["daily_rule"]["level"]), (60, 10, 0))
+        self.assertEqual(self.ledger.ingest([self.log("first-full-day", 150)])["earned"], 0)
+
+        self.now += DAY
+        raised = self.ledger.snapshot()
+        self.assertEqual((raised["daily_rule"]["level"], raised["daily_rule"]["focus_minutes"], raised["daily_rule"]["cards_per_minute"]), (2, 29, 2))
+        self.assertEqual(raised["trends"][-2], {"day": yesterday, "reward_minutes": 70, "focus_seconds": 150 * 60})
+        self.assertIsNone(raised["trends"][-1]["focus_seconds"])
+        self.assertEqual(self.ledger.ingest([self.log("below-new-threshold", 28)])["earned"], 5)
+        self.now += MINUTE
+        self.assertEqual(self.ledger.ingest([self.log("finish-new-threshold", 1)])["earned"], 10)
+        self.assertEqual(self.ledger.ingest([Event("anki_cards", "a", "card_created", self.now)])["earned"], 0)
+        self.assertEqual(self.ledger.ingest([Event("anki_cards", "b", "card_created", self.now)])["earned"], 1)
+        self.now += DAY
+        self.assertEqual(self.ledger.snapshot()["daily_rule"]["level"], 1)
+        self.now += DAY
+        self.assertEqual(self.ledger.snapshot()["daily_rule"]["level"], 1)  # no observation
+        self.ledger.ingest([self.log("return-to-baseline", 10)])
+        self.now += DAY
+        floor = self.ledger.snapshot()["daily_rule"]
+        self.assertEqual((floor["level"], floor["focus_minutes"], floor["cards_per_minute"]), (0, 25, 1))
+
+    def test_existing_ledger_gets_previous_day_bonus_once(self):
+        day = day_start(self.now) - DAY
+        at = day + 23 * 60 * MINUTE
+        with self.ledger.transaction() as (db, _):
+            db.execute("INSERT INTO credit VALUES(?,?,?,?,?,?)", ("old", day, 60, day + 8 * DAY, 35, "focus_25m"))
+            self.ledger.audit(db, at, "earned", "old", 60, "focus_25m")
+        self.assertEqual(self.ledger.snapshot(adapt=False)["balance"], 35)
+        upgraded = self.ledger.snapshot()
+        self.assertEqual(upgraded["daily_rule"]["level"], 1)
+        self.assertEqual(upgraded["daily_rule"]["previous_full_at"], at)
+        self.assertEqual(upgraded["balance"], 45)
+        self.assertEqual(self.ledger.snapshot()["balance"], 45)
+
+    def test_late_import_does_not_change_todays_frozen_difficulty(self):
+        self.ledger.ingest([self.log("yesterday-short", 10)])
+        self.now += DAY
+        self.assertEqual(self.ledger.snapshot()["daily_rule"]["level"], 0)
+        self.ledger.ingest([self.log("yesterday-late-full", 150, day=1)])
+        state = self.ledger.snapshot()
+        self.assertEqual(state["daily_rule"]["level"], 0)
+        self.assertEqual(state["trends"][-2]["reward_minutes"], 70)
 
     def test_redemption_retry_and_concurrency(self):
         self.ledger.ingest([self.log("earned", 25)])

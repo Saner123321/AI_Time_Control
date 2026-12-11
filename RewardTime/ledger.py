@@ -12,10 +12,15 @@ import uuid
 
 MINUTE = 60_000
 TICKS_PER_MINUTE = 600_000_000
+MAX_WINDOWS_GRANT = 8 * 1440
 DAY = 24 * 60 * MINUTE
 SHANGHAI = timezone(timedelta(hours=8))
 LIFETIME = 7 * DAY
 ANKI_CARD_DAILY_CAP = 10
+FULL_DAY_BONUS = 10
+EARLY_FINISH = 4 * 60 * MINUTE
+MAX_REWARD_LEVEL = 10
+TREND_DAYS = 14
 SOURCES = {
     "anki": ("review", "review_log"),
     "anki_foreground": ("focus", "device_observed"),
@@ -68,6 +73,26 @@ class QuotaRedemption:
     accepted_receipt: str | None
 
 
+@dataclass(frozen=True)
+class DailyRule:
+    level: int = 0
+    reason: str = "baseline"
+    previous_full_at: int | None = None
+
+    @property
+    def focus_minutes(self):
+        return 25 + 2 * self.level
+
+    @property
+    def cards_per_minute(self):
+        return 1 + (self.level + 1) // 2
+
+    def view(self):
+        return {"level": self.level, "reason": self.reason, "previous_full_at": self.previous_full_at,
+                "focus_minutes": self.focus_minutes, "cards_per_minute": self.cards_per_minute,
+                "card_cap": ANKI_CARD_DAILY_CAP, "full_bonus": FULL_DAY_BONUS}
+
+
 SYNC_SOURCES = frozenset(SOURCES) - {"aict"}
 HASHED_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -85,6 +110,10 @@ CREATE TABLE IF NOT EXISTS task_plan (
 CREATE TABLE IF NOT EXISTS credit (
     id TEXT PRIMARY KEY, day INTEGER NOT NULL, minutes INTEGER NOT NULL,
     expires INTEGER NOT NULL, remaining INTEGER NOT NULL CHECK(remaining >= 0), reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS credit_day ON credit(day);
+CREATE TABLE IF NOT EXISTS reward_rule (
+    day INTEGER PRIMARY KEY, level INTEGER NOT NULL, reason TEXT NOT NULL, previous_full_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS redemption (
     id TEXT PRIMARY KEY, target TEXT NOT NULL, request TEXT NOT NULL, minutes INTEGER NOT NULL,
@@ -107,6 +136,7 @@ CREATE TABLE IF NOT EXISTS audit (
     sequence INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL,
     ref TEXT NOT NULL, minutes INTEGER NOT NULL, detail TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS audit_ref_kind_at ON audit(ref,kind,at);
 PRAGMA user_version=1;
 """
 
@@ -144,6 +174,63 @@ class Ledger:
             db.execute("UPDATE credit SET remaining=0 WHERE id=?", (row['id'],))
             self.audit(db, now, "expired", row["id"], row["remaining"])
 
+    @staticmethod
+    def rule_for(db, day):
+        row = db.execute("SELECT level,reason,previous_full_at FROM reward_rule WHERE day=?", (day,)).fetchone()
+        return DailyRule(*row) if row else DailyRule()
+
+    @staticmethod
+    def regular_total(db, day):
+        return db.execute("SELECT coalesce(sum(minutes),0) FROM credit WHERE day=? AND reason!='daily_full_bonus'",
+                          (day,)).fetchone()[0]
+
+    @staticmethod
+    def has_card_activity(db, day, cutoff):
+        return db.execute("SELECT 1 FROM event WHERE kind='card_created' AND at>=? AND at<? AND received<? LIMIT 1",
+                          (day, day + DAY, cutoff)).fetchone() is not None
+
+    def prepare_today(self, db, now):
+        today = day_start(now)
+        last = db.execute("SELECT day,level FROM reward_rule WHERE day<=? ORDER BY day DESC LIMIT 1", (today,)).fetchone()
+        if last is None:
+            day, level = today - DAY, 0
+            db.execute("INSERT INTO reward_rule VALUES(?,?,?,NULL)", (day, level, "baseline"))
+            # The preceding day keeps its original rules and can receive its first full-day bonus.
+            self.grant_full_bonus(db, now, day, self.regular_total(db, day))
+        else:
+            day, level = last
+        while day < today:
+            cutoff = day + DAY
+            regular, full_at = db.execute("""
+                SELECT coalesce(sum(c.minutes),0),max(a.at) FROM credit c JOIN audit a ON a.ref=c.id
+                WHERE c.day=? AND c.minutes>0 AND c.reason!='daily_full_bonus' AND a.kind='earned' AND a.at<?
+                """, (day, cutoff)).fetchone()
+            if regular >= self.daily_cap:
+                early = cutoff - full_at >= EARLY_FINISH
+                level = min(MAX_REWARD_LEVEL, level + (2 if early else 1))
+                reason = "early_full" if early else "full"
+            else:
+                full_at = None
+                observed = (regular > 0 or self.active_time(db, day, cutoff, received_before=cutoff) > 0
+                            or self.has_card_activity(db, day, cutoff))
+                if observed:
+                    level = max(0, level - 1)
+                reason = "under_cap" if observed else "no_observation"
+            db.execute("INSERT INTO reward_rule VALUES(?,?,?,?)", (cutoff, level, reason, full_at))
+            day = cutoff
+
+    def grant_full_bonus(self, db, now, start, regular):
+        if regular < self.daily_cap or now >= start + DAY + LIFETIME:
+            return 0
+        if not db.execute("SELECT 1 FROM reward_rule WHERE day=?", (start,)).fetchone():
+            return 0
+        identifier = f"daily_full_bonus:{start}"
+        if not db.execute("INSERT OR IGNORE INTO credit VALUES(?,?,?,?,?,?)", (identifier, start, FULL_DAY_BONUS,
+                start + DAY + LIFETIME, FULL_DAY_BONUS, "daily_full_bonus")).rowcount:
+            return 0
+        self.audit(db, now, "earned", identifier, FULL_DAY_BONUS, "daily_full_bonus")
+        return FULL_DAY_BONUS
+
     def ingest(self, events, *, award=True):
         def normalized():
             for event in events:
@@ -174,6 +261,8 @@ class Ledger:
 
     def ingest_rows(self, records, *, award=True):
         with self.transaction() as (db, now):
+            if award:
+                self.prepare_today(db, now)
             self.expire(db, now)
             touched_days = set()
             card_days = set()
@@ -206,11 +295,12 @@ class Ledger:
             return {"inserted": inserted, "earned": granted}
 
     @staticmethod
-    def active_time(db, start, stop):
+    def active_time(db, start, stop, received_before=None):
         intervals = db.execute("""
             SELECT max(at-duration, ?) AS begin,min(at, ?) AS end FROM event
-            WHERE kind IN ('review','focus') AND at>? AND at<=? AND at-duration<? ORDER BY begin,end
-            """, (start, stop, start, stop + 4 * 60 * MINUTE, stop))
+            WHERE kind IN ('review','focus') AND at>? AND at<=? AND at-duration<? AND (? IS NULL OR received<?)
+            ORDER BY begin,end
+            """, (start, stop, start, stop + 4 * 60 * MINUTE, stop, received_before, received_before))
         active = 0
         covered = start
         for begin, end in intervals:
@@ -224,8 +314,10 @@ class Ledger:
             return 0
         total = self.active_time(db, start, start + DAY)
         granted = self.grant(db, now, start, f"focus:{start}:first", 5, "first_10m") if total >= 10 * MINUTE else 0
-        for block in range(total // (25 * MINUTE)):
-            granted += self.grant(db, now, start, f"focus:{start}:{block}", 10, "focus_25m")
+        threshold = self.rule_for(db, start).focus_minutes
+        for block in range(total // (threshold * MINUTE)):
+            granted += self.grant(db, now, start, f"focus:{start}:{block}", 10,
+                                  "focus_25m" if threshold == 25 else "focus_block")
         return granted
 
     def award_cards(self, db, now, start):
@@ -233,17 +325,18 @@ class Ledger:
             return 0
         count = db.execute("SELECT count(*) FROM event WHERE source='anki_cards' AND at>=? AND at<?",
                            (start, start + DAY)).fetchone()[0]
+        cards_per_minute = self.rule_for(db, start).cards_per_minute
         return sum(self.grant(db, now, start, f"anki_cards:{start}:{index}", 1, "anki_card_created")
-                   for index in range(min(count, ANKI_CARD_DAILY_CAP)))
+                   for index in range(min(count // cards_per_minute, ANKI_CARD_DAILY_CAP)))
 
     def grant(self, db, now, start, identifier, minutes, reason):
         if db.execute("SELECT 1 FROM credit WHERE id=?", (identifier,)).fetchone():
             return 0
-        earned = db.execute("SELECT coalesce(sum(minutes),0) FROM credit WHERE day=?", (start,)).fetchone()[0]
+        earned = self.regular_total(db, start)
         amount = max(0, min(minutes, self.daily_cap - earned))
         db.execute("INSERT INTO credit VALUES(?,?,?,?,?,?)", (identifier, start, amount, start + DAY + LIFETIME, amount, reason))
         self.audit(db, now, "earned" if amount else "daily_cap", identifier, amount, reason)
-        return amount
+        return amount + self.grant_full_bonus(db, now, start, earned + amount)
 
     def plan_task(self, external_id, minutes):
         if not 0 < len(external_id.strip()) <= 120 or type(minutes) is not int or not 1 <= minutes <= self.daily_cap:
@@ -256,6 +349,7 @@ class Ledger:
 
     def verify_task(self, event_id):
         with self.transaction() as (db, now):
+            self.prepare_today(db, now)
             event = db.execute("SELECT * FROM event WHERE id=? AND source='todoist' AND kind='completed'", (event_id,)).fetchone()
             plan = db.execute("SELECT * FROM task_plan WHERE id=?", (event["task"],)).fetchone() if event else None
             if not plan or event["at"] < plan["planned"] or event["at"] < day_start(now):
@@ -293,6 +387,8 @@ class Ledger:
     def redeem_in_transaction(self, db, now, target, request, minutes, scope, quota):
         if type(minutes) is not int or minutes <= 0 or (target == "curbox" and minutes != 10):
             raise Refusal("此设备不支持该兑换时长")
+        if quota is not None and minutes > MAX_WINDOWS_GRANT:
+            raise Refusal(f"当前 Windows 后台单次最多可加 {MAX_WINDOWS_GRANT} 分钟额度")
         request = digest(f"{target}:{request}")
         self.expire(db, now)
         receipt = db.execute("SELECT * FROM redemption WHERE target=? AND request=?", (target, request)).fetchone()
@@ -354,11 +450,26 @@ class Ledger:
         with self.transaction() as (db, now):
             return self.find_windows_quota(db, now, period_key, scope)
 
-    def snapshot(self):
+    def trends(self, db, now, today):
+        first = today - (TREND_DAYS - 1) * DAY
+        earned = dict(db.execute("SELECT day,sum(minutes) FROM credit WHERE day BETWEEN ? AND ? GROUP BY day", (first, today)))
+        series = []
+        for day in range(first, today + DAY, DAY):
+            active = self.active_time(db, day, min(day + DAY, now))
+            recorded = day in earned or active > 0 or self.has_card_activity(db, day, now + 1)
+            series.append({"day": day, "reward_minutes": earned.get(day, 0) if recorded else None,
+                           "focus_seconds": active // 1000 if active else None})
+        return series
+
+    def snapshot(self, *, adapt=True):
         with self.transaction() as (db, now):
+            if adapt:
+                self.prepare_today(db, now)
             self.expire(db, now)
             start = day_start(now)
             credits = db.execute("SELECT coalesce(sum(remaining),0),coalesce(sum(CASE WHEN day=? THEN minutes ELSE 0 END),0) FROM credit", (start,)).fetchone()
+            series = self.trends(db, now, start)
+            regular = self.regular_total(db, start)
             sources = db.execute("SELECT source,trust,count(*) AS count,sum(duration)/1000 AS logged_seconds FROM event WHERE at>=? GROUP BY source,trust", (start,))
             tasks = db.execute("""
                 SELECT p.id,p.minutes,e.id AS event_id,e.kind,e.at,
@@ -368,9 +479,10 @@ class Ledger:
                 ORDER BY p.planned DESC LIMIT 50
                 """)
             return {"balance": credits[0], "earned_today": credits[1], "cap": self.daily_cap,
-                    "day": start,
+                    "day": start, "regular_today": regular, "bonus_today": credits[1] - regular,
+                    "daily_rule": self.rule_for(db, start).view(), "trends": series,
                     "expiries": [tuple(row) for row in db.execute("SELECT expires,sum(remaining) FROM credit WHERE remaining>0 GROUP BY expires")],
-                    "focus_seconds": self.active_time(db, start, now) // 1000,
+                    "focus_seconds": series[-1]["focus_seconds"] or 0,
                     "sources": [dict(row) for row in sources], "tasks": [dict(row) for row in tasks],
                     "active": [dict(row) for row in db.execute("SELECT id,target,minutes,issued,until FROM redemption WHERE until>? AND target!='windows_quota'", (now,))],
                     "audit": [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY sequence DESC LIMIT 40")]}

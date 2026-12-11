@@ -126,6 +126,31 @@
 
             <ScrollViewer x:Name="EditorScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled" Padding="28,4,28,12">
+                <StackPanel>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,12" Padding="14,10,14,6">
+                        <StackPanel>
+                            <TextBlock x:Name="RewardTrendPeriod" Text="近 14 天" Style="{StaticResource Hint}" Margin="2,0,0,5"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="22"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <DockPanel Margin="2,0,4,0">
+                                        <TextBlock x:Name="RewardTrendToday" DockPanel.Dock="Right" Style="{StaticResource Hint}"/>
+                                        <TextBlock Text="奖励曲线" FontWeight="SemiBold" Foreground="{DynamicResource AccentInk}"/>
+                                    </DockPanel>
+                                    <local:DailyTrendChart x:Name="RewardTrend" Height="102" LineBrush="{DynamicResource Accent}"
+                                                          AutomationProperties.Name="每日获得的奖励分钟数"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <DockPanel Margin="2,0,4,0">
+                                        <TextBlock x:Name="FocusTrendToday" DockPanel.Dock="Right" Style="{StaticResource Hint}"/>
+                                        <TextBlock Text="专注时间曲线" FontWeight="SemiBold" Foreground="{DynamicResource Good}"/>
+                                    </DockPanel>
+                                    <local:DailyTrendChart x:Name="FocusTrend" Height="102" LineBrush="{DynamicResource Good}"
+                                                          AutomationProperties.Name="每日有效专注分钟数"/>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
                 <StackPanel x:Name="Editor" IsEnabled="False">
                     <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                         <StackPanel>
@@ -264,6 +289,7 @@
                                        Text="只有包含放宽的修改才等待。等待期间当前规则继续执行，到期自动切换；修改等待时间本身变短也属于放宽。"/>
                         </StackPanel>
                     </Border>
+                </StackPanel>
                 </StackPanel>
             </ScrollViewer>
 

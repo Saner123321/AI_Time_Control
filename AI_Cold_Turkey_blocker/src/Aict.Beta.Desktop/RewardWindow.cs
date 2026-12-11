@@ -15,7 +15,7 @@ internal sealed class RewardWindow : Window
 {
     readonly BetaConnection connection;
     readonly RewardClient client;
-    readonly TextBlock summary, availability, message, sync;
+    readonly TextBlock summary, availability, message, sync, dailyRule;
     readonly ComboBox rules = new() { DisplayMemberPath = nameof(RuleGroup.Name), MinWidth = 200 };
     readonly ComboBox tasks = new() { DisplayMemberPath = nameof(RewardTask.Label), MinWidth = 210 };
     readonly TextBox minutes = new() { Text = "10", Width = 64 };
@@ -52,7 +52,7 @@ internal sealed class RewardWindow : Window
         redeem.IsEnabled = false;
         Action(exchange, "刷新", Refresh);
         message = Ui.Text(panel, "");
-        Ui.Text(panel, "有效专注每日累计 10 分钟奖 5 分钟，每满 25 分钟再奖 10 分钟。每新增 1 张卡奖 1 分钟，制卡每天最多 10 分钟。总奖励每天最多 60 分钟。");
+        dailyRule = Ui.Text(panel, "正在读取今日奖励规则…");
         Ui.Text(panel, "奖励流水");
         panel.Children.Add(audit);
 
@@ -131,10 +131,14 @@ internal sealed class RewardWindow : Window
         var windows = state.GetProperty("windows");
         int? balance = state.GetProperty("balance") is { ValueKind: JsonValueKind.Number } amount ? amount.GetInt32() : null;
         if (balance is null) summary.Text = "奖励余额暂不可用，等待主设备同步。";
-        else {
-            int focus = state.GetProperty("focus_seconds").GetInt32();
-            summary.Text = $"余额 {balance} 分钟　今日获得 {state.GetProperty("earned_today").GetInt32()} 分钟　有效专注 {focus / 60} 分 {focus % 60} 秒";
+        else if (state.GetProperty("focus_seconds") is { ValueKind: JsonValueKind.Number } focused
+                 && state.GetProperty("earned_today") is { ValueKind: JsonValueKind.Number } earned)
+        {
+            int focus = focused.GetInt32();
+            summary.Text = $"余额 {balance} 分钟　今日获得 {earned.GetInt32()} 分钟　有效专注 {focus / 60} 分 {focus % 60} 秒";
         }
+        else summary.Text = $"余额 {balance} 分钟　等待同步今日进度";
+        ShowDailyRule(state);
         sync.Text = string.Join("　", state.GetProperty("sync").EnumerateObject().Select(source => $"{source.Name} · {source.Value.GetString()}"));
         bool pending = windows.TryGetProperty("pending", out var pendingField) && pendingField.GetBoolean();
         long remaining = windows.TryGetProperty("reward_remaining_ticks", out var ticks) ? ticks.GetInt64() : 0;
@@ -170,6 +174,27 @@ internal sealed class RewardWindow : Window
         }).ToArray();
         tasks.ItemsSource = choices;
         if (selected is not null) tasks.SelectedItem = choices.FirstOrDefault(choice => choice.Event == selected);
+    }
+
+    void ShowDailyRule(JsonElement state)
+    {
+        if (!state.TryGetProperty("daily_rule", out var rule) || rule.ValueKind != JsonValueKind.Object)
+        {
+            dailyRule.Text = "等待同步今日奖励规则";
+            return;
+        }
+        int level = rule.GetProperty("level").GetInt32();
+        string reason = rule.GetProperty("reason").GetString() switch
+        {
+            "early_full" => "昨天提前满额",
+            "full" => "昨天达到上限",
+            "under_cap" => "根据昨天的进度调整",
+            "no_observation" => "沿用上一档",
+            _ => "基础规则"
+        };
+        dailyRule.Text = $"今日难度 {level} · {reason}\n首次专注 10 分钟奖 5 分钟，每满 {rule.GetProperty("focus_minutes").GetInt32()} 分钟再奖 10 分钟。"
+            + $"\n每新增 {rule.GetProperty("cards_per_minute").GetInt32()} 张卡奖 1 分钟，制卡每日最多 {rule.GetProperty("card_cap").GetInt32()} 分钟。"
+            + $"\n常规奖励 {state.GetProperty("regular_today").GetInt32()} / {state.GetProperty("cap").GetInt32()} 分钟，满额另奖 {rule.GetProperty("full_bonus").GetInt32()} 分钟。";
     }
 
     async Task Bind()
@@ -216,7 +241,8 @@ internal sealed class RewardWindow : Window
         string kind = item.GetProperty("kind").GetString() switch
         { "earned" => "获得", "redeemed" => "兑换", "expired" => "过期", "task_planned" => "预设任务", _ => "达到上限" };
         string detail = item.GetProperty("detail").GetString() switch
-        { "first_10m" => "首次专注 10 分钟", "focus_25m" => "专注满 25 分钟", "anki_card_created" => "Anki 新增卡片",
+        { "first_10m" => "首次专注 10 分钟", "focus_25m" => "专注满 25 分钟", "focus_block" => "达到当日专注时长",
+          "daily_full_bonus" => "当日满额奖励", "anki_card_created" => "Anki 新增卡片",
           "manually_verified" => "任务核验", "windows" => "Windows", "curbox" => "Curbox", _ => "" };
         return $"{ChinaTime(item.GetProperty("at").GetInt64())} · {kind} {item.GetProperty("minutes").GetInt32()} 分钟 {detail}";
     }

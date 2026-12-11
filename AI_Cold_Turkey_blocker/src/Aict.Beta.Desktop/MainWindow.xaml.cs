@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -30,6 +31,7 @@ public partial class MainWindow : Window {
     string? draftToken;
     RuleGroup? editing;
     DateTimeOffset anchor;
+    DateTimeOffset nextRewardRefresh;
     string originalTimedText="";
     bool loading,polling,editingPending,uiReady,initialPlaceholder;
     sealed record AppEntry(string Id,string Label) {public override string ToString()=>Label;}
@@ -90,6 +92,7 @@ public partial class MainWindow : Window {
     async Task RefreshAsync() {
         if(polling) return;polling=true;
         try {
+            _=RefreshRewardTrendsAsync();
             var response=await CallAsync(new());
             if(!response.Ok || response.Status is null) throw new IOException(response.Message);
             ShowStatus(response.Status);
@@ -99,6 +102,34 @@ public partial class MainWindow : Window {
             }
         } catch(Exception ex) {Disconnected(ex);} finally {polling=false;}
     }
+    async Task RefreshRewardTrendsAsync()
+    {
+        if(rewards is null || !IsVisible || DateTimeOffset.UtcNow < nextRewardRefresh) return;
+        nextRewardRefresh=DateTimeOffset.UtcNow.AddSeconds(30);
+        try { ShowRewardTrends(await rewards.Call("account")); }
+        catch(Exception error) when(error is IOException or JsonException or InvalidOperationException or ArgumentException)
+        {
+            RewardTrendPeriod.Text="近 14 天 · 等待奖励数据";
+        }
+    }
+    void ShowRewardTrends(JsonElement state)
+    {
+        var reward=new List<TrendPoint>();
+        var focus=new List<TrendPoint>();
+        if(state.TryGetProperty("trends",out var history) && history.ValueKind==JsonValueKind.Array)
+            foreach(var row in history.EnumerateArray())
+            {
+                var date=DateTimeOffset.FromUnixTimeMilliseconds(row.GetProperty("day").GetInt64()).ToOffset(TimeSpan.FromHours(8));
+                reward.Add(new(date, TrendValue(row,"reward_minutes")));
+                focus.Add(new(date, TrendValue(row,"focus_seconds") / 60));
+            }
+        RewardTrend.SetPoints(reward.ToArray());
+        FocusTrend.SetPoints(focus.ToArray());
+        RewardTrendPeriod.Text=reward.Count==0?"近 14 天 · 等待奖励数据":"近 14 天";
+        RewardTrendToday.Text=TrendValue(state,"earned_today") is double earned ? $"今日 {earned:0} 分钟":"";
+        FocusTrendToday.Text=TrendValue(state,"focus_seconds") is double seconds ? "今日 "+QuotaDuration(TimeSpan.FromSeconds(seconds).Ticks):"";
+    }
+    static double? TrendValue(JsonElement value,string key)=>value.TryGetProperty(key,out var data) && data.ValueKind==JsonValueKind.Number ? data.GetDouble():null;
     void ShowStatus(PreviewStatus status) {
         bool changed=latest?.EditToken!=status.EditToken;bool pendingFinished=editingPending && latest?.Pending is not null && status.Pending is null;latest=status;if(pendingFinished){editingPending=false;draftBase=null;}
         foreach(var app in status.Applications) appNames[app.Id]=app.Name+" · "+app.FileName;
@@ -410,13 +441,26 @@ public partial class MainWindow : Window {
         if(latest.Pending?.Id!=frozen.Id || latest.Pending.NotBeforeUtc!=frozen.NotBeforeUtc || exceptionRows[0].Note!="收藏夹入口")throw new InvalidOperationException("保存备注改变了等待或丢失备注");
         string output=Path.Combine(connection.BundleRoot,"ui-self-test");Directory.CreateDirectory(output);
         Task Render(string file) => AppearanceSelfTest.Render(this, Path.Combine(output, file));
+        using var trendSample=JsonDocument.Parse("""
+            {"earned_today":15,"focus_seconds":3480,"trends":[
+              {"day":1796659200000,"reward_minutes":45,"focus_seconds":6900},
+              {"day":1796745600000,"reward_minutes":35,"focus_seconds":5640},
+              {"day":1796832000000,"reward_minutes":55,"focus_seconds":8220},
+              {"day":1796918400000,"reward_minutes":70,"focus_seconds":13140},
+              {"day":1797004800000,"reward_minutes":null,"focus_seconds":null},
+              {"day":1797091200000,"reward_minutes":15,"focus_seconds":3480}]}
+            """);
+        ShowRewardTrends(trendSample.RootElement);
+        if(RewardTrendToday.Text!="今日 15 分钟"||FocusTrendToday.Text!="今日 58 分钟")
+            throw new InvalidOperationException("奖励与专注曲线未显示各自的今日数值");
+        EditorScroll.ScrollToTop();await Render("reward-trends.png");
         await Render("editor.png");QuotaHint.BringIntoView();await Render("quota.png");EditorScroll.ScrollToEnd();await Render("schedule.png");
         var organizer=new ExceptionWindow(exceptionRows);organizer.TestSearch("学习资料");if(organizer.VisibleCount!=1)throw new InvalidOperationException("例外搜索未匹配分组");organizer.TestSearch("");
         organizer.Owner=this;organizer.ShowActivated=false;organizer.ShowInTaskbar=false;organizer.Show();
         await AppearanceSelfTest.Render(organizer, Path.Combine(output,"exceptions.png"));
         organizer.Close();
         await AppearanceSelfTest.Run(this, connection, output);
-        File.WriteAllText(Path.Combine(output,"result.json"),PolicyJson.Serialize(new{passed=true,customWebsites=true,quotaConfigured=true,windowQuota=true,independentQuotaSlots=2,pendingFrozen=true,exceptionNotes=true,groupSearch=true,newRulesHaveNoCycle=true,continuousModeTitle=true,appearance=true,incomingSyncRule=true,activeSyncQuota=true,quotaDurationBoundaries=true,systemWrites=false}));
+        File.WriteAllText(Path.Combine(output,"result.json"),PolicyJson.Serialize(new{passed=true,customWebsites=true,quotaConfigured=true,windowQuota=true,independentQuotaSlots=2,pendingFrozen=true,exceptionNotes=true,groupSearch=true,newRulesHaveNoCycle=true,continuousModeTitle=true,appearance=true,incomingSyncRule=true,activeSyncQuota=true,quotaDurationBoundaries=true,rewardTrends=true,systemWrites=false}));
         Application.Current.Shutdown(0);
         void ApplicationModeForTest(){AppMode.SelectedIndex=0;}
     }

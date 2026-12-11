@@ -101,20 +101,21 @@ class Host:
             self.stop.wait(interval)
 
     def account(self):
-        snapshot = self.ledger.snapshot()
         device = self.device_rewards
+        authoritative = not device or device.authoritative
         if device and not device.display_local_account:
-            if shared := device.shared_account():
-                snapshot = shared
-            else:
-                snapshot.update(balance=None, earned_today=None, focus_seconds=None, tasks=[], active=[], audit=[])
+            snapshot = device.shared_account()
+            if snapshot is None:
+                snapshot = {"balance": None, "earned_today": None, "focus_seconds": None, "daily_rule": None,
+                            "bonus_today": None, "regular_today": None, "trends": [], "tasks": [], "active": [], "audit": []}
+        else:
+            snapshot = self.ledger.snapshot(adapt=authoritative)
         state = self.bridge.status() if self.bridge else {}
         snapshot["sync"] = self.sync.copy()
         mode = device.mode if device else "standalone"
         if device and mode != "standalone":
             snapshot["sync"]["奖励同步"] = device.status
         quota = state.get("quota") or {}
-        authoritative = not device or device.authoritative
         group = uuid.UUID(state["groupId"]).hex if quota else None
         pending = self.ledger.active_windows_quota(quota["periodKey"], group) if quota and authoritative else None
         remote = device.outbox() if mode == "secondary" else {}
@@ -203,8 +204,8 @@ def handler(host, *, android_token):
                 if snapshot["balance"] is None:
                     self.send({"error": "奖励余额暂不可用，请检查专注计划同步状态"}, HTTPStatus.SERVICE_UNAVAILABLE)
                     return
-                snapshot = {key: snapshot[key] for key in ("balance", "earned_today", "cap", "focus_seconds")}
-                self.send(snapshot)
+                self.send({"balance": snapshot["balance"], "cap": snapshot["cap"], "focus_seconds": snapshot["focus_seconds"],
+                           "earned_today": snapshot.get("regular_today", snapshot["earned_today"])})
                 return
             self.send({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
 
