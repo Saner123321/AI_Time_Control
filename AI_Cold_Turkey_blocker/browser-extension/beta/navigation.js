@@ -1,8 +1,9 @@
 // Conservative DNR shortcuts: redirects cover every possible denial; direct allows
 // are emitted only when every active group proves the candidate is allowed.
-import {isDomain,needsGate,buildRules} from './rules.js';
+import {isDomain,needsGate,buildRules,denies} from './rules.js';
 export const FAST_ALLOW_ID=10000;
 const frames=['main_frame','sub_frame'];
+const bilibiliMessagesHome='https://message.bilibili.com/';
 const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const glob=s=>s.split('*').map(escape).join('.*');
 const simpleWord=p=>/^\*([a-z0-9_.-]+)\*$/i.exec(p)?.[1]?.toLowerCase();
@@ -71,6 +72,12 @@ export function navigationRules(plan,gateUrl,{universal=false}={}){
   const redirects=regexes.map((r,i)=>({id:i+1,priority:1,action:{type:'redirect',redirect:{regexSubstitution:gateUrl+'#\\1'}},condition:{regexFilter:'('+r+')',resourceTypes:frames}}));
   const candidates=[...new Set(groups.flatMap(g=>[...g.exceptions,...(g.mode==='AllowSelected'?g.domains:[])]))];
   const direct=[];
+  // Private conversations are fragments of this exact page. Let the browser
+  // keep the fragment when the existing exception permits the page.
+  if(candidates.includes('*message*') && !denies(plan,bilibiliMessagesHome)){
+    direct.push({id:FAST_ALLOW_ID,priority:1000,action:{type:'allow'},
+      condition:{regexFilter:'^'+escape(bilibiliMessagesHome)+'(?:#.*)?$',resourceTypes:frames}});
+  }
   for(const p of candidates){if(direct.length>=256)break;if(!groups.every(g=>provenAllowed(g,p)))continue;const regex=directRegex(p);if(!regex||regex.length>512)continue;direct.push({id:FAST_ALLOW_ID+direct.length,priority:1000,action:{type:'allow'},condition:{regexFilter:regex,resourceTypes:frames}});}
   // Preserve the existing domain subresource policy; page/path rules remain navigation-scoped.
   const resources=needsGate(plan)?[]:buildRules(plan).map((r,i)=>({...r,id:1000+i,condition:{...r.condition,resourceTypes:r.condition.resourceTypes.filter(t=>!frames.includes(t))}}));

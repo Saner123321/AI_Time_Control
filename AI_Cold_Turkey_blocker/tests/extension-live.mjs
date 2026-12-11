@@ -85,6 +85,32 @@ try{
   await sleep(1200);if(retryRequests!==2)throw Error('Unexpected network retry loop');
   result.cases.push({ownReleaseMocked:true,allowedPageReloaded:true,requestCount:retryRequests,actualWfpTest:false});
   await cdp('Fetch.disable',{},ps);onRequest=null;
+  if(memoryFixture){
+    const messageOrigin='https://message.bilibili.com/';
+    const conversation=messageOrigin+'#whisper/fixture';
+    await plan([
+      {...group,domains:['*bilibili*'],exceptions:['*message*']},
+      {...group,id:'2',domains:['*://www.bilibili.com/video/*','player.bilibili.com'],exceptions:[]}
+    ],'bilibili-message-exception');
+    onRequest=async m=>{if(m.sessionId===ps)await deliverFixture(m);};
+    await cdp('Fetch.enable',{patterns:[{urlPattern:messageOrigin+'*',requestStage:'Request'}]},ps);
+    requests=[];navigations=[];
+    await cdp('Page.navigate',{url:conversation},ps);
+    let direct=false;
+    for(let i=0;i<40;i++){
+      const r=await run('({url:location.href,title:document.title})',ps);
+      direct=r.result?.value?.url===conversation&&r.result?.value?.title==='AICT fixture';
+      if(direct)break;
+      await sleep(150);
+    }
+    const enteredGate=navigations.some(n=>n.session===ps&&n.url.startsWith('chrome-extension://'));
+    if(!direct||enteredGate||!requests.includes('/')){
+      result.messageDebug={page:(await run('({url:location.href,title:document.title})',ps)).result?.value,requests,navigations};
+      throw Error('Bilibili conversation did not open directly with its fragment');
+    }
+    result.cases.push({bilibiliMessageExceptionDirect:true,conversationFragmentPreserved:true});
+    await cdp('Fetch.disable',{},ps);
+  }
   result.passed=true;result.browser=await cdp('Browser.getVersion');
 }catch(e){result.error=e.stack;}finally{await writeFile(join(out,'result.json'),JSON.stringify(result,null,2));await writeFile(join(out,'browser-stderr.txt'),stderr);try{await cdp('Browser.close');}catch{}browser.kill();server.closeAllConnections();server.close();}
 console.log(JSON.stringify(result,null,2));if(!result.passed)process.exitCode=1;

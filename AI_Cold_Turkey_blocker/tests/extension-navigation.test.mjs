@@ -26,6 +26,23 @@ test('another group denial always wins over an exception shortcut',()=>{
   const rules=navigationRules({groups:[group(['example.com'],['example.com/lesson']),group(['ordinary.test'])]},gate);
   assert.equal(direct(rules,'https://example.com/lesson'),true);
 });
+test('the Bilibili message exception skips the gate without opening videos',()=>{
+  const browse=group(['*bilibili*'],['*message*']);
+  const playback=group(['*://www.bilibili.com/video/*','*://bilibili.com/bangumi/play/*','player.bilibili.com']);
+  const groups=[browse,playback];
+  const message='https://message.bilibili.com/#whisper/fixture';
+  const video='https://www.bilibili.com/video/BV0000000001?message=1';
+  const plan={groups,reviewBilibili:true};
+  const rules=navigationRules(plan,gate);
+  assert.equal(denies(plan,message),false);
+  assert.equal(direct(rules,message),true);
+  assert.equal(direct(rules,video),false);
+  assert.equal(redirected(rules,video),true);
+  assert.equal(direct(rules,'https://message.bilibili.com/?next=https://www.bilibili.com/video/BV0000000001'),false);
+  for(const blocked of [[{...browse,exceptions:[]},playback],[...groups,group(['message.bilibili.com'])]]){
+    assert.equal(direct(navigationRules({...plan,groups:blocked},gate),message),false);
+  }
+});
 test('two allowlists use only their proven intersection',()=>{
   const rules=navigationRules({groups:[group(['example.com'],[],'AllowSelected'),group(['example.com/lesson'],[],'AllowSelected')]},gate);
   assert.equal(direct(rules,'https://example.com/lesson'),true);
