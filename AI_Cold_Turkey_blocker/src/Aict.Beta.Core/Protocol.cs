@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="study-viewing-rewards-v48";public const string Release="0.27.4";}
+public static class ComponentVersion {public const string Revision="study-viewing-rewards-v48";public const string Release="0.27.5";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus,GetStudyViewing}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {

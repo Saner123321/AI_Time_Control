@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import uuid
@@ -334,6 +335,32 @@ class RewardTests(unittest.TestCase):
         encrypted = reward_path(primary.pairing, secondary.device_id).read_bytes()
         self.assertNotIn(b"new-on-tablet", encrypted)
         self.assertNotIn(b"card_created", encrypted)
+
+    @patch("device_rewards.now_ms")
+    def test_tablet_study_video_joins_existing_reward_account_once(self, sync_clock):
+        sync_clock.return_value = self.now
+        primary, tablet = self.paired_devices()
+        host = Host(tablet.ledger, device_rewards=tablet)
+        self.ledger.ingest([self.log("desktop focus", 10)])
+        rows = [{"startMs": self.now - 25 * MINUTE, "endMs": self.now}]
+        host.ingest(study_viewing_events(rows, tablet.device_id))
+        self.assertEqual(tablet.ledger.snapshot(adapt=False)["balance"], 0)
+
+        # A tablet keeps the video events until its primary advertises support.
+        primary.publish(primary.pairing, self.ledger.snapshot())
+        tablet.cycle()
+        self.assertEqual(primary.read_peer(primary.pairing, tablet.device_id, False)["data"]["events"], [])
+        primary.cycle()
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], 10 * 60)
+
+        tablet.cycle()
+        primary.cycle()
+        tablet.cycle()
+        primary.cycle()
+        self.assertEqual(self.ledger.snapshot()["focus_seconds"], 25 * 60)
+        self.assertEqual(self.ledger.snapshot()["balance"], 15)
+        self.assertEqual(host.account()["balance"], 15)
+        self.assertEqual(host.account()["focus_seconds"], 25 * 60)
 
     def test_tablet_request_survives_restart_and_grant_applies_only_on_tablet(self):
         primary, secondary = self.paired_devices(windows=True)
