@@ -29,10 +29,14 @@ async function recordedReviews(){
   return reviewRecords;
 }
 function planForVisit(url,current){
-  if(!current.reviewBilibili || !current.groups.some(group=>group.allowSearchedMixed) || !isSearchedVideo(url))return current;
-  const key=studyKey(url);
-  if(!reviewRecords?.some(row=>row.key===key&&row.label==='Mixed'))return current;
-  return {...current,groups:current.groups.filter(group=>!group.allowSearchedMixed)};
+  const key=current.reviewBilibili?studyKey(url):null;
+  if(!key)return current;
+  const label=reviewRecords?.find(row=>row.key===key)?.label;
+  const labeledStudy=label==='Study'&&current.useStudyLabels;
+  const searchedMixed=label==='Mixed'&&isSearchedVideo(url);
+  if(!labeledStudy&&!searchedMixed)return current;
+  const groups=current.groups.filter(group=>!(labeledStudy&&group.allowLabeledStudy||searchedMixed&&group.allowSearchedMixed));
+  return groups.length===current.groups.length?current:{...current,groups};
 }
 function reviewRequired(url,current){
   const key=videoKey(url);
@@ -148,6 +152,9 @@ async function pulse(){
       }
     }catch{}
     const activeTabId=Number.isInteger(tabs[0]?.id)?tabs[0].id:null;
+    const activeStudyKey=plan.useStudyLabels&&url?studyKey(url):null;
+    const studyLabelKey=activeStudyKey&&activeTabId!==null&&window.focused
+      && reviewRecords?.some(row=>row.key===activeStudyKey&&row.label==='Study')?activeStudyKey:null;
     let video=null,livePlaying=false;
     if(liveRoom && activeTabId!==null){
       try{
@@ -171,6 +178,7 @@ async function pulse(){
     connection.postMessage({browser:'Edge',profileId,appliedPlan:applied,focused:!!window.focused,idle:idle!=='active',
       domain,url,activeTabId,video,focusVersion:8,patternVersion:1,transportVersion:1,blockedDomain:attemptedDomain,
       ...(livePlaying?{livePlaying:true}:{}),
+      ...(studyLabelKey?{studyLabelKey}:{}),
       ...(resume?{continueFocus:resume}:{}),
       ...(studyNavigation?{studyNavigation}:{})});
     attemptedDomain=null;
@@ -299,8 +307,9 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       if(video && video===studyCheckKey)return {known:true,checkingStudy:true,blocked:true,...title};
       return {known:true,blocked:true,reasons:blockingReasons(visitPlan,u.href),pauseUntilUtc:pauseFor(u.href,visitPlan),...focusReturn(u.href),...title};
     }
-    const searchedMixedApproved=visitPlan!==plan&&denies(plan,u.href);
-    const studyApproved=!!video&&plan.groups.some(g=>g.studyVideos?.includes(video));
+    const labeledException=visitPlan!==plan&&denies(plan,u.href);
+    const searchedMixedApproved=labeledException&&previous?.label==='Mixed';
+    const studyApproved=!!video&&(plan.groups.some(g=>g.studyVideos?.includes(video))||labeledException&&previous?.label==='Study');
     const key=sender.tab.id+'|'+u.href;if(grants.has(key))return {known:true,blocked:false,url:target,studyApproved,searchedMixedApproved};
     const remove=[];if(grants.size>=256){const [k,grant]=grants.entries().next().value;grants.delete(k);remove.push(grant.id);}
     const id=nextGrant++;const rule={id,priority:2000,action:{type:'allow'},condition:{tabIds:[sender.tab.id],regexFilter:'^'+u.href.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$',isUrlFilterCaseSensitive:true,resourceTypes:['main_frame','sub_frame']}};

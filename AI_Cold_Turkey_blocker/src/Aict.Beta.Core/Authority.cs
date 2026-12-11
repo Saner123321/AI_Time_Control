@@ -113,12 +113,13 @@ public sealed class Authority:IDisposable {
         if(FocusActive && state.Clock.Trusted){
             basis=basis with {Groups=basis.Groups.Select(group=>group.Reasons.All(reason=>reason is BlockReason.QuotaExhausted or BlockReason.UsageGap)
                 && state.Policy.Groups.Any(rule=>rule.Id==group.Id && BilibiliPlayback.HasSiteScope(rule))
-                ? group with {StudyVideos=approved.IsEmpty?default:approved,AllowSearchedMixed=group.Reasons.All(reason=>reason==BlockReason.QuotaExhausted)}
+                ? group with {StudyVideos=approved.IsEmpty?default:approved,AllowLabeledStudy=true,
+                    AllowSearchedMixed=group.Reasons.All(reason=>reason==BlockReason.QuotaExhausted)}
                 : group).ToImmutableArray()};
         }
         var extra=AdaptiveFocus.ExtraGroups(state,basis,TrialExpired,approved,HasRemainingBilibiliQuota(reward));
         return (extra.IsEmpty ? basis : new(basis.Groups.AddRange(extra),true)) with {
-            ReviewBilibili=FocusActive,
+            ReviewBilibili=FocusActive,UseStudyLabels=FocusActive&&state.Clock.Trusted,
             ReviewYouTube=!TrialExpired&&!state.UninstallReady&&state.Policy.Groups.Any(YouTubeReview.HasSiteScope)
         };
     }
@@ -132,7 +133,7 @@ public sealed class Authority:IDisposable {
         }
         return new(request.PauseUntilUtc,allowed);
     }
-    void FocusObservation(string stream,string? url,FocusVideoSample? video){
+    void FocusObservation(string stream,string? url,FocusVideoSample? video,bool labeledStudy=false){
         if(!FocusActive || storageFault is not null || state.Focus is not {} session)return;
         var before=focus.Status(session,state.Clock.Reading);
         if(url is not null && session.ReturnUrl==url){
@@ -143,7 +144,8 @@ public sealed class Authority:IDisposable {
         if(video is {} sample && sample.Key==keyToCheck && study?.Title(sample.Key,clock.AwakeMilliseconds) is {} title)
             video=sample with {Title=title};
         bool verifiedStudy=keyToCheck is not null && StudyVideos().Contains(keyToCheck,StringComparer.Ordinal);
-        var next=focus.Observe(session,state.Clock.Reading,clock.AwakeMilliseconds,stream,url,video,state.FocusLabels??[],verifiedStudy);
+        var next=focus.Observe(session,state.Clock.Reading,clock.AwakeMilliseconds,stream,url,video,state.FocusLabels??[],
+            verifiedStudy,labeledStudy&&state.Clock.Trusted);
         var after=focus.Status(next,state.Clock.Reading);
         if(!ReferenceEquals(next,session)){
             Commit(state with {Focus=next});
@@ -243,9 +245,12 @@ public sealed class Authority:IDisposable {
             if(known || now-started>=5000 || state.Policy.Groups.Any(RuleEngine.HasScopedQuota)){
                 Gap(!known,start,slice.Duration,reason);
                 var approved=StudyVideos();
-                if(known && FocusActive && state.Clock.Trusted && activeBrowser is {FocusVersion:>=6,Video:{MarkedMixed:true} video,Url:{} address}
-                    && BilibiliPlayback.StudyVideoKey(address)==video.Key && BilibiliPlayback.HasSearchSource(address))
-                    approved=[..approved,video.Key];
+                if(known && FocusActive && state.Clock.Trusted){
+                    if(activeBrowser?.StudyLabelKey is {} label)approved=[..approved,label];
+                    else if(activeBrowser is {FocusVersion:>=6,Video:{MarkedMixed:true} video,Url:{} address}
+                        && BilibiliPlayback.StudyVideoKey(address)==video.Key && BilibiliPlayback.HasSearchSource(address))
+                        approved=[..approved,video.Key];
+                }
                 state=state with {Usage=RuleEngine.Account(state.Policy,state.Usage,slice,studyVideos:approved.Length==0?null:approved.ToHashSet(StringComparer.Ordinal))};
                 recordActivity?.Invoke(new(state.Policy.TimeZoneId,slice,agent?.ApplicationName));
             }
@@ -334,7 +339,7 @@ public sealed class Authority:IDisposable {
                 if(inForeground){
                     if(!b.Idle || b.Video?.Playing==true){
                         checking=CheckStudy(b.StudyNavigation ?? b.Url);
-                        FocusObservation(b.Browser+":"+b.ProfileId+":"+b.ActiveTabId,b.Url,b.Video);
+                        FocusObservation(b.Browser+":"+b.ProfileId+":"+b.ActiveTabId,b.Url,b.Video,b.StudyLabelKey is not null);
                     }
                     else focus.Away();
                 }

@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="shared-measured-usage-v44";public const string Release="0.27.4";}
+public static class ComponentVersion {public const string Revision="honor-study-label-v45";public const string Release="0.27.4";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
@@ -19,6 +19,7 @@ public sealed record BrowserSample(string Browser,string ProfileId,string Applie
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public int? ActiveTabId {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public int FocusVersion {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyNavigation {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyLabelKey {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public FocusContinuation? ContinueFocus {get;init;}
 }
 public sealed record Request {
@@ -47,6 +48,9 @@ public sealed record Request {
         Browser?.ContinueFocus?.Validate();
         ManualViewing?.ContinueFocus?.Validate();
         if(Browser?.StudyNavigation is {} studyUrl && (studyUrl.Length>512 || BilibiliPlayback.StudyVideoKey(studyUrl) is null&&YouTubeReview.NavigationKey(studyUrl) is null))throw new ArgumentException("无效的视频分类网址。");
+        if(Browser is {StudyLabelKey:{} label} labeled
+            && (labeled.ActiveTabId is null || BilibiliPlayback.StudyVideoKey(labeled.Url)!=label))
+            throw new ArgumentException("学习分类与前台视频不一致。");
         if(Browser is {} sample && (sample.FocusVersion is <0 or >8 || sample.ActiveTabId is <0 || sample.Video is {} video && sample.ActiveTabId!=video.TabId))throw new ArgumentException("前台标签页不一致。");
         if(Browser is {LivePlaying:true} live && (live.ActiveTabId is null || !BilibiliPlayback.IsLiveRoom(live.Url)))throw new ArgumentException("直播播放样本与标签页不一致。");
         if((Command==Command.ManualViewingPulse)!=(ManualViewing is not null))throw new ArgumentException("观看采集请求字段无效。");
@@ -92,6 +96,8 @@ public sealed record WebGroup(Guid Id,TargetMode Mode,ImmutableArray<string> Dom
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool AllowSearchedMixed {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowLabeledStudy {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public ImmutableArray<string> StudyVideos {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? ContinuePauseUntilUtc {get;init;}
@@ -101,7 +107,10 @@ public sealed record WebPlan(ImmutableArray<WebGroup> Groups,bool Required) {
     public bool ReviewBilibili {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReviewYouTube {get;init;}
-    public string Fingerprint=>PolicyJson.Sha256(ReviewYouTube?PolicyJson.Serialize(new{Groups,ReviewBilibili,ReviewYouTube}):
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UseStudyLabels {get;init;}
+    public string Fingerprint=>PolicyJson.Sha256(UseStudyLabels?PolicyJson.Serialize(new{Groups,ReviewBilibili,ReviewYouTube,UseStudyLabels}):
+        ReviewYouTube?PolicyJson.Serialize(new{Groups,ReviewBilibili,ReviewYouTube}):
         ReviewBilibili?PolicyJson.Serialize(new{Groups,ReviewBilibili}):PolicyJson.Serialize(Groups));
 }
 public sealed record AllowGroup(string Id,ImmutableArray<ApplicationTarget> Applications);

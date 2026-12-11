@@ -121,6 +121,28 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.equal(hard.blocked,true);
     assert.equal(hard.reasons.length,1);
     assert.match(hard.reasons[0].details[0],/硬封锁/);
+    const manualKey='BV0000000003';
+    const manualStudy='https://www.bilibili.com/video/'+manualKey+'/?spm_id_from=333.337.search-card.all.click';
+    const labeledQuota={...quota,allowLabeledStudy:true},labeledPlan={fingerprint:'manual-study-quota',
+      reviewBilibili:true,useStudyLabels:true,required:true,groups:[labeledQuota]};
+    await listener({ok:true,browserPlan:labeledPlan,studyReview:{key:manualKey,title:'课程案例',baseline:'Unknown'}});
+    assert.equal((await gate(manualStudy)).reviewRequired,true);
+    const studySender={id:'test',frameId:0,url:'chrome-extension://test/gate.html#'+manualStudy,tab:{id:1}};
+    const recordStudy=new Promise(resolve=>assert.equal(statusListener({type:'aict-video-label',key:manualKey,label:'Study'},studySender,resolve),true));
+    assert.deepEqual(await recordStudy,{saved:true});
+    const manuallyApproved=await gate(manualStudy);
+    assert.equal(manuallyApproved.blocked,false);
+    assert.equal(manuallyApproved.studyApproved,true);
+    activeUrl=manualStudy;
+    await listener({ok:true,browserPlan:labeledPlan});
+    await pulse();
+    assert.equal(messages.at(-1).studyLabelKey,manualKey,'the current URL carries its Study label without waiting for video metadata');
+    await listener({ok:true,browserPlan:{...labeledPlan,fingerprint:'manual-study-hard',
+      groups:[labeledQuota,{...bili,reasons:['WeeklySchedule']}] }});
+    const stillHard=(await gate(manualStudy));
+    assert.equal(stillHard.blocked,true);
+    assert.equal(stillHard.reasons.length,1);
+    assert.match(stillHard.reasons[0].details[0],/硬封锁/);
     await listener({ok:true,focus:{mode:'Intervene'},browserPlan:{fingerprint:'review-allowed',reviewBilibili:true,required:true,groups:[]}});
     assert.equal((await gate(study)).blocked,false);
     assert.ok(session.some(rule=>rule.priority===2000&&new RegExp(rule.condition.regexFilter).test(study)));
@@ -163,7 +185,7 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     const labelYouTube=new Promise(resolve=>assert.equal(statusListener({type:'aict-video-label',key:youtubeKey,label:'Study'},
       {id:'test',frameId:0,url:activeUrl,tab:{id:1}},resolve),true));
     assert.deepEqual(await labelYouTube,{saved:true});
-    assert.equal(savedRecords.length,2);
+    assert.equal(savedRecords.length,3);
     assert.equal((await gate(youtube)).blocked,true,'categorizing a YouTube video cannot bypass quota');
     await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'youtube-allowed',groups:[]}});
     assert.equal((await gate('https://youtu.be/M7lc1UVf-VE')).blocked,false);

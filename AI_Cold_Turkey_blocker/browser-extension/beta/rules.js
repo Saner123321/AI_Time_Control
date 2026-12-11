@@ -41,7 +41,7 @@ export function isSearchedVideo(address){
   return !!studyKey(address) && new URL(address).search.slice(1).split('&')
     .some(parameter=>parameter.startsWith('spm_id_from=333.337.search-card.'));
 }
-export function needsGate(plan) { return plan.groups.some(g=>g.studyVideos?.length||g.allowSearchedMixed||[...g.domains,...g.exceptions].some(p=>!isDomain(p))); }
+export function needsGate(plan) { return plan.groups.some(g=>g.studyVideos?.length||g.allowSearchedMixed||g.allowLabeledStudy||[...g.domains,...g.exceptions].some(p=>!isDomain(p))); }
 export function buildRules(plan,gateUrl='') {
   const scoped=plan.groups.filter(g=>g.mode==='AllowSelected'||g.mode==='BlockSelected'&&g.domains.length>0);
   if(scoped.length===0)return [];

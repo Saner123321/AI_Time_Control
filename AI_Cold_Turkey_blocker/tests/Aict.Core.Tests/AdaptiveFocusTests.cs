@@ -37,9 +37,9 @@ namespace Aict.Core.Tests;
         return reply.Status!.Focus!;
     }
 
-    static async Task<Response> Sample(Authority server,string address,string? title,bool playing=true,bool foreground=true,int tab=1,bool markedMixed=false) {
+    static async Task<Response> Sample(Authority server,string address,string? title,bool playing=true,bool foreground=true,int tab=1,bool markedMixed=false,string? studyLabel=null) {
         await server.Handle(new() {Command=Command.AgentPulse,Agent=new(null,false,0,foreground?"Edge":null)},true);
-        var sample = new BrowserSample("Edge",Profile,"",foreground,false,new Uri(address).Host) {Url=address,PatternVersion=1,ActiveTabId=tab,FocusVersion=6};
+        var sample = new BrowserSample("Edge",Profile,"",foreground,false,new Uri(address).Host) {Url=address,PatternVersion=1,ActiveTabId=tab,FocusVersion=6,StudyLabelKey=studyLabel};
         if(title is not null && BilibiliPlayback.TryIdentify(address,out var key,out _))sample=sample with {Video=new(tab,key,title,null,null,playing){MarkedMixed=markedMixed}};
         var reply=await server.Handle(new() {Command=Command.BrowserPulse,Browser=sample},true);
         Assert.IsTrue(reply.Ok,reply.Message);
@@ -49,6 +49,31 @@ namespace Aict.Core.Tests;
     static bool Denied(WebPlan plan,string url) => plan.Groups.Any(group=>Plans.Denies(group,url));
 
     static FocusSession Paused(Clock clock)=>new(Guid.NewGuid(),"","https://study.invalid/",FocusMode.Intervene,null,5,clock.UtcNow.AddMinutes(5));
+
+    [TestMethod] public async Task ExplicitStudyLabelKeepsBilibiliLearningOutsideTheEntertainmentQuota(){
+        var clock=new Clock();
+        using var server=Open(clock,SiteRule() with {DailyQuota=TimeSpan.FromSeconds(1)}).Server;
+        var labeled=await Sample(server,Url(Second),"搞笑名场面",studyLabel:Second);
+        Assert.IsTrue(labeled.BrowserPlan!.UseStudyLabels);
+        Assert.AreEqual("Instructional",labeled.Focus!.Decision);
+        clock.Uptime=1000;
+        await Sample(server,Url(Second),null);
+        Assert.AreEqual(0L,(await server.Handle(new())).Status!.Usage.Single().UsedTicks);
+        clock.Uptime=2000;
+        var exhausted=await Sample(server,Url(Second),null);
+        Assert.AreEqual(TimeSpan.FromSeconds(1).Ticks,(await server.Handle(new())).Status!.Usage.Single().UsedTicks);
+        Assert.IsTrue(exhausted.BrowserPlan!.Groups.Any(g=>g.Reasons.Contains(BlockReason.QuotaExhausted)&&g.AllowLabeledStudy));
+        Assert.IsTrue(exhausted.BrowserPlan!.Groups.Where(g=>Plans.Denies(g,Url(Second))).All(g=>g.AllowLabeledStudy));
+        using var hard=Open(clock,SiteRule(true)).Server;
+        var blocked=await Sample(hard,Url(Second),null,studyLabel:Second);
+        Assert.IsTrue(blocked.BrowserPlan!.Groups.Any(g=>Plans.Denies(g,Url(Second))&&!g.AllowLabeledStudy));
+        using var paused=Open(clock,SiteRule(),Paused(clock)).Server;
+        var checkpoint=await Sample(paused,Url(Second),null,studyLabel:Second);
+        Assert.IsTrue(checkpoint.BrowserPlan!.Groups.Any(g=>g.ContinuePauseUntilUtc is not null&&g.AllowLabeledStudy));
+        var stale=await server.Handle(new(){Command=Command.BrowserPulse,
+            Browser=new("Edge",Profile,"",true,false,"www.bilibili.com"){Url=Url(Second),ActiveTabId=1,StudyLabelKey=First}},true);
+        Assert.AreEqual("REJECTED",stale.Code);
+    }
 
     [TestMethod] public async Task YouTubeReviewWorksWithoutBilibiliAndPreservesExistingBlocks(){
         const string address="https://www.youtube.com/watch?v=M7lc1UVf-VE";

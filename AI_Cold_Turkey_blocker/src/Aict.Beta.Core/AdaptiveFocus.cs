@@ -115,7 +115,7 @@ internal sealed partial class AdaptiveFocus {
     }
 
     public FocusSession Observe(FocusSession session, ClockReading clock, long awake, string stream,
-        string? url, FocusVideoSample? video, ImmutableArray<FocusLabel> labels, bool verifiedStudy=false) {
+        string? url, FocusVideoSample? video, ImmutableArray<FocusLabel> labels, bool verifiedStudy=false,bool labeledStudy=false) {
         if (!BilibiliPlayback.TryIdentify(url, out string key, out string page)) {
             Away();
             return session;
@@ -128,7 +128,7 @@ internal sealed partial class AdaptiveFocus {
         long delta = same && previous!.Stream == stream && previous.Playing && playing && awake >= previous.At && awake - previous.At <= 3500
             ? awake - previous.At : 0;
         long played = same ? previous!.Played + delta : 0;
-        var content = verifiedStudy ? Content.Instructional : Classify(session.Task, key, video, labels);
+        var content = verifiedStudy || labeledStudy ? Content.Instructional : Classify(session.Task, key, video, labels);
         int risk = previous is null || awake - riskAt > 120_000 ? 0 : previous.Risk;
         bool searchResult = (same && previous!.SearchResult) || BilibiliPlayback.HasSearchSource(url);
         bool afterWatching = !searchResult && (same ? previous!.FollowedPlayback : previous is {Played: >= 8000}
@@ -157,7 +157,9 @@ internal sealed partial class AdaptiveFocus {
                 ? "这条视频曾被你标记为刷偏。" : afterWatching && risk >= 3
                 ? "上一条已播放，接着打开了明显偏离当前任务的视频。" : "与任务无关的视频已持续播放。"),
             (_, Content.Useful) => ("Related", "视频与当前任务相关，继续按已设规则观看。"),
-            (_, Content.Instructional) => ("Instructional", "看起来是教程，继续按已设额度和日程判断。"),
+            (_, Content.Instructional) => ("Instructional", labeledStudy
+                ? "你已将这条视频标为「学习」，观看免扣 B 站娱乐额度。"
+                : "看起来是教程，继续按已设额度和日程判断。"),
             (_, Content.Mixed) => ("Mixed", "你将这条视频标为「都有」，按原有额度和日程观看。"),
             (_, Content.Entertainment) => ("Watch", "这条看起来与任务无关，先观察接下来的观看。"),
             _ => ("Uncertain", "当前证据还不足，继续按原规则判断。")
@@ -222,7 +224,8 @@ internal sealed partial class AdaptiveFocus {
             var pages = session.StudyPages.IsDefault ? ImmutableArray<string>.Empty : session.StudyPages;
             groups.Add(new WebGroup(LockGroupId,TargetMode.BlockSelected,BilibiliPlayback.Patterns,pages,[BlockReason.TimedBlock],
                 "回到当前任务",["当前观看已偏离这次专注任务。你可以先回到刚才的任务。"]){
-                    StudyVideos=approved.IsEmpty?default:approved,ContinuePauseUntilUtc=canContinue?session.LockedUntilUtc:null
+                    StudyVideos=approved.IsEmpty?default:approved,AllowLabeledStudy=state.Clock.Trusted,
+                    ContinuePauseUntilUtc=canContinue?session.LockedUntilUtc:null
                 });
         }
         return groups.ToImmutable();
