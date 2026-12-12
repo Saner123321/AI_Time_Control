@@ -21,21 +21,21 @@ internal sealed class DeviceSyncWindow : Window {
         statusPath=DeviceSyncSettings.StatusPath(id);
         Title="专注计划 · 跨设备同步";
         var p=Ui.Layout(this,"跨设备同步");
-        Height=620;
+        Height=680;
         Ui.Text(p,"两台设备选择同一个私有同步文件夹，例如 OneDrive 中的专注计划文件夹。在主设备生成配对密钥，复制到平板。");
         Ui.Text(p,"同步网站规则及对应额度，并将两台的用量相加。离线时继续本机计时，重新连接后合并。应用规则各自在对应设备设置。");
-        Ui.Text(p,"同步文件夹");p.Children.Add(folder);
+        Ui.Section(p,"同步文件夹");p.Children.Add(folder);
         Ui.Button(p,"选择文件夹…",()=>{
             var picker=new OpenFolderDialog{Title="选择两台设备共用的同步文件夹"};
             if(Directory.Exists(folder.Text))picker.InitialDirectory=folder.Text;
             if(picker.ShowDialog(this)==true)folder.Text=picker.FolderName;
         });
-        Ui.Text(p,"这台设备的角色");p.Children.Add(role);
-        Ui.Text(p,"配对密钥");p.Children.Add(key);
+        Ui.Section(p,"这台设备的角色");p.Children.Add(role);
+        Ui.Section(p,"配对密钥");p.Children.Add(key);
         var actions=new WrapPanel();p.Children.Add(actions);
         Ui.Button(actions,"生成密钥",()=>{if(string.IsNullOrWhiteSpace(key.Password))key.Password=DeviceSyncSettings.NewKey();});
         Ui.Button(actions,"复制密钥",()=>{if(key.Password.Length!=0)Clipboard.SetText(key.Password);});
-        Ui.Button(p,"保存并同步",Save);
+        Ui.Button(p,"保存并同步",Save).SetResourceReference(FrameworkElement.StyleProperty,"PrimaryButton");
         status=Ui.Text(p,"");
         if(File.Exists(settingsPath))
             try {

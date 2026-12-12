@@ -11,16 +11,11 @@ using Microsoft.Win32;
 
 namespace Aict.Beta.Desktop;
 
-internal sealed class RewardWindow : Window
+internal sealed partial class RewardWindow : Window
 {
     readonly BetaConnection connection;
     readonly RewardClient client;
-    readonly TextBlock summary, availability, message, sync, dailyRule;
-    readonly ComboBox rules = new() { DisplayMemberPath = nameof(RuleGroup.Name), MinWidth = 200 };
     readonly ComboBox tasks = new() { DisplayMemberPath = nameof(RewardTask.Label), MinWidth = 210 };
-    readonly TextBox minutes = new() { Text = "10", Width = 64 };
-    readonly Button bind, redeem;
-    readonly ListBox audit = new() { MaxHeight = 230 };
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(5) };
     RuleGroup[] options = [];
     bool busy;
@@ -31,33 +26,12 @@ internal sealed class RewardWindow : Window
     {
         this.connection = connection;
         this.client = client;
-        Title = "专注计划 · 奖励时间";
-        var panel = Ui.Layout(this, "奖励时间");
-        Width = 660;
-        Height = 690;
-        summary = Ui.Text(panel, "正在读取奖励…");
-        summary.FontSize = 19;
-        sync = Ui.Text(panel, "");
-        availability = Ui.Text(panel, "正在核对专注计划服务…");
-        var binding = new WrapPanel();
-        panel.Children.Add(binding);
-        binding.Children.Add(rules);
-        bind = Action(binding, "绑定额度规则…", Bind);
-        bind.IsEnabled = false;
-        var exchange = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        panel.Children.Add(exchange);
-        Ui.Text(exchange, "兑换分钟数");
-        exchange.Children.Add(minutes);
-        redeem = Action(exchange, "兑换额外额度", Redeem);
-        redeem.IsEnabled = false;
-        Action(exchange, "刷新", Refresh);
-        message = Ui.Text(panel, "");
-        dailyRule = Ui.Text(panel, "正在读取今日奖励规则…");
-        Ui.Text(panel, "奖励流水");
-        panel.Children.Add(audit);
-
-        var other = new StackPanel { Margin = new Thickness(8) };
-        panel.Children.Add(new Expander { Header = "导入专注记录与管理重要任务", Content = other });
+        InitializeComponent();
+        Ui.Frame(this);
+        bind.Click += async (_, _) => await Run(Bind);
+        redeem.Click += async (_, _) => await Run(Redeem);
+        refresh.Click += async (_, _) => await Run(Refresh);
+        Ui.Section(other, "导入专注记录");
         var pattern = new TextBox { ToolTip = "自定义日志表达式，留空使用标准 JSONL", MinWidth = 320 };
         Ui.Text(other, "MacroDroid 日志表达式（标准 JSONL 留空）");
         other.Children.Add(pattern);
@@ -71,6 +45,7 @@ internal sealed class RewardWindow : Window
             message.Text = $"导入 {result.GetProperty("inserted").GetInt32()} 条，获得 {result.GetProperty("earned").GetInt32()} 分钟。";
             await Refresh();
         });
+        Ui.Section(other, "重要任务");
         var taskId = new TextBox { Width = 170, MaxLength = 120, ToolTip = "Todoist 任务 ID" };
         var taskReward = new TextBox { Text = "10", Width = 55, ToolTip = "预设奖励分钟数" };
         var plan = new WrapPanel();
@@ -92,6 +67,7 @@ internal sealed class RewardWindow : Window
             await client.Call("tasks.verify", new { @event = id });
             await Refresh();
         });
+        if (connection.Simulated) return; // The UI fixture supplies an account without a live reward worker.
         Loaded += async (_, _) => { await Run(Load); if (IsLoaded) timer.Start(); };
         Closed += (_, _) => timer.Stop();
         timer.Tick += async (_, _) => await Run(Refresh);
@@ -128,16 +104,26 @@ internal sealed class RewardWindow : Window
     async Task Refresh()
     {
         var state = await client.Call("account");
+        PresentAccount(state);
+    }
+
+    internal void PresentAccount(JsonElement state)
+    {
         var windows = state.GetProperty("windows");
         int? balance = state.GetProperty("balance") is { ValueKind: JsonValueKind.Number } amount ? amount.GetInt32() : null;
+        BalanceValue.Text = balance is null ? "—" : $"{balance} 分钟";
+        EarnedValue.Text = FocusValue.Text = "—";
         if (balance is null) summary.Text = "奖励余额暂不可用，等待主设备同步。";
         else if (state.GetProperty("focus_seconds") is { ValueKind: JsonValueKind.Number } focused
                  && state.GetProperty("earned_today") is { ValueKind: JsonValueKind.Number } earned)
         {
             int focus = focused.GetInt32();
-            summary.Text = $"余额 {balance} 分钟　今日获得 {earned.GetInt32()} 分钟　有效专注 {focus / 60} 分 {focus % 60} 秒";
+            EarnedValue.Text = $"{earned.GetInt32()} 分钟";
+            FocusValue.Text = $"{focus / 60} 分 {focus % 60} 秒";
+            summary.Text = "";
         }
-        else summary.Text = $"余额 {balance} 分钟　等待同步今日进度";
+        else summary.Text = "等待同步今日进度";
+        summary.Visibility = summary.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         ShowDailyRule(state);
         sync.Text = string.Join("　", state.GetProperty("sync").EnumerateObject().Select(source => $"{source.Name} · {source.Value.GetString()}"));
         bool pending = windows.TryGetProperty("pending", out var pendingField) && pendingField.GetBoolean();
@@ -149,6 +135,7 @@ internal sealed class RewardWindow : Window
         bool remoteReady = windows.TryGetProperty("remote_ready", out var remote) && remote.GetBoolean();
         if (windows.TryGetProperty("remote_message", out var remoteMessage) && remoteMessage.GetString() is { } receiptMessage)
             sync.Text += $"\n平板兑换 · {receiptMessage}";
+        SyncPanel.Visibility = string.IsNullOrWhiteSpace(sync.Text) ? Visibility.Collapsed : Visibility.Visible;
         var id = windows.GetProperty("group_id").GetString();
         string? group = options.FirstOrDefault(rule => string.Equals(rule.Id.ToString(), id, StringComparison.OrdinalIgnoreCase))?.Name;
         availability.Text = mode == "unavailable" ? "奖励同步暂不可用，兑换已暂停。"
@@ -180,6 +167,7 @@ internal sealed class RewardWindow : Window
     {
         if (!state.TryGetProperty("daily_rule", out var rule) || rule.ValueKind != JsonValueKind.Object)
         {
+            RegularProgress.Visibility = Visibility.Collapsed;
             dailyRule.Text = "等待同步今日奖励规则";
             return;
         }
@@ -192,9 +180,14 @@ internal sealed class RewardWindow : Window
             "no_observation" => "沿用上一档",
             _ => "基础规则"
         };
+        int regular = state.GetProperty("regular_today").GetInt32();
+        int cap = state.GetProperty("cap").GetInt32();
+        RegularProgress.Maximum = Math.Max(1, cap);
+        RegularProgress.Value = regular;
+        RegularProgress.Visibility = Visibility.Visible;
         dailyRule.Text = $"今日难度 {level} · {reason}\n首次专注 10 分钟奖 5 分钟，每满 {rule.GetProperty("focus_minutes").GetInt32()} 分钟再奖 10 分钟。"
             + $"\n每新增 {rule.GetProperty("cards_per_minute").GetInt32()} 张卡奖 1 分钟，制卡每日最多 {rule.GetProperty("card_cap").GetInt32()} 分钟。"
-            + $"\n常规奖励 {state.GetProperty("regular_today").GetInt32()} / {state.GetProperty("cap").GetInt32()} 分钟，满额另奖 {rule.GetProperty("full_bonus").GetInt32()} 分钟。";
+            + $"\n常规奖励 {regular} / {cap} 分钟，满额另奖 {rule.GetProperty("full_bonus").GetInt32()} 分钟。";
     }
 
     async Task Bind()
@@ -236,7 +229,12 @@ internal sealed class RewardWindow : Window
         return $"{seconds / 60} 分 {seconds % 60} 秒";
     }
 
-    static string FormatAudit(JsonElement item)
+    sealed record AuditRow(string Time, string Kind, string Amount, string Detail)
+    {
+        public override string ToString() => $"{Time} · {Kind} {Amount} {Detail}";
+    }
+
+    static AuditRow FormatAudit(JsonElement item)
     {
         string kind = item.GetProperty("kind").GetString() switch
         { "earned" => "获得", "redeemed" => "兑换", "expired" => "过期", "task_planned" => "预设任务", _ => "达到上限" };
@@ -244,6 +242,7 @@ internal sealed class RewardWindow : Window
         { "first_10m" => "首次专注 10 分钟", "focus_25m" => "专注满 25 分钟", "focus_block" => "达到当日专注时长",
           "daily_full_bonus" => "当日满额奖励", "anki_card_created" => "Anki 新增卡片",
           "manually_verified" => "任务核验", "windows" => "Windows", "curbox" => "Curbox", _ => "" };
-        return $"{ChinaTime(item.GetProperty("at").GetInt64())} · {kind} {item.GetProperty("minutes").GetInt32()} 分钟 {detail}";
+        return new(ChinaTime(item.GetProperty("at").GetInt64()), kind,
+            $"{item.GetProperty("minutes").GetInt32()} 分钟", detail);
     }
 }

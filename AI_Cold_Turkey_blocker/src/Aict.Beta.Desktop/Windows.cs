@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.IO;
 using System.Diagnostics;
 using Aict.Core;
@@ -12,22 +11,32 @@ internal static class Ui {
         window.SetResourceReference(FrameworkElement.StyleProperty, "DesktopWindow");
         AppearanceController.Instance?.Attach(window);
     }
+    public static HeaderedContentControl Banner(string heading)
+    {
+        var banner = new HeaderedContentControl { Header = heading };
+        banner.SetResourceReference(FrameworkElement.StyleProperty, "PageBanner");
+        return banner;
+    }
     public static StackPanel Layout(Window window, string heading)
     {
         Frame(window);
         window.Width = 740; window.Height = 570;
         window.MinWidth = 630; window.MinHeight = 320;
         window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        var frame = new StackPanel { Margin = new(24) };
-        var title = new TextBlock { Text = heading, Margin = new(0,0,0,14), TextWrapping = TextWrapping.Wrap };
-        title.SetResourceReference(FrameworkElement.StyleProperty, "PageTitle");
-        frame.Children.Add(title);
+        var frame = new StackPanel { Margin = new(22,18,22,6) };
+        frame.Children.Add(Banner(heading));
         var panel = new StackPanel();
         var card = new Border { Child = panel };
-        card.SetResourceReference(FrameworkElement.StyleProperty, "Card");
+        card.SetResourceReference(FrameworkElement.StyleProperty, "PanelBody");
         frame.Children.Add(card);
         window.Content = new ScrollViewer { Content = frame, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         return panel;
+    }
+    public static void Section(Panel panel, string heading)
+    {
+        var label = new TextBlock { Text = heading, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new(0,8,0,6) };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "AccentInk");
+        panel.Children.Add(label);
     }
     public static TextBlock Text(Panel p,string text){var t=new TextBlock{Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,6,0,12)};p.Children.Add(t);return t;}
     public static Button Button(Panel p,string text,Action action){var b=new Button{Content=text,HorizontalAlignment=HorizontalAlignment.Left,MinWidth=210};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"专注计划",MessageBoxButton.OK,MessageBoxImage.Information);}};p.Children.Add(b);return b;}
@@ -50,87 +59,59 @@ internal sealed class RecoveryWindow:Window {
 }
 internal sealed class BrowserWindow:Window {
     readonly BetaConnection connection;readonly TextBlock status;
-    public BrowserWindow(BetaConnection connection){this.connection=connection;Title="专注计划 · 浏览器保护设置";var p=Ui.Layout(this,"连接 Edge / Chrome 浏览器保护");Ui.Text(p,"1. 打开浏览器扩展页面，开启“开发者模式”。\n2. 点击“加载已解压的扩展程序”，选择下面复制的文件夹。\n3. 返回此处刷新状态，确认组件已连接，再启用网站规则。\n更新后请点击现有组件的“重新加载”；正式商店部署尚未完成。");string folder=Path.Combine(connection.Root??connection.BundleRoot,"Extension");Ui.Text(p,folder);Ui.Button(p,"复制组件文件夹路径",()=>Clipboard.SetText(folder));Ui.Button(p,"打开组件文件夹",()=>Ui.Open("explorer.exe",folder));Ui.Button(p,"打开 Edge 扩展页面",()=>Ui.Open(Ui.Browser("Edge"),"edge://extensions"));Ui.Button(p,"打开 Chrome 扩展页面",()=>Ui.Open(Ui.Browser("Chrome"),"chrome://extensions"));status=Ui.Text(p,"");var refresh=Ui.Button(p,"刷新连接状态",()=>{});refresh.Click+=async(_,_)=>await Refresh();Loaded+=async(_,_)=>await Refresh();Ui.Text(p,"网站规则支持域名、具体页面、* 通配符、白名单、时段、循环和额度。启用网站保护期间，组件失联会限制受管理浏览器联网；关闭界面不影响后台。 ");}
-    async Task Refresh(){try{var reply=await connection.CallAsync(new());var web=reply.Status?.Websites;status.Text=web is null?reply.Message:$"已确认组件：{web.ConnectedProfiles} 个配置文件；前台采集：{(web.ForegroundAgentHealthy?"正常":"等待连接")}\n"+(web.Fault??"");}catch(Exception e){status.Text="连接失败："+e.Message;}}
-}
-internal sealed class StatisticsWindow:Window {
-    public StatisticsWindow(BetaConnection connection)
+    public BrowserWindow(BetaConnection connection)
     {
-        Title = "专注计划 · 使用统计";
-        Width = 920; Height = 650; MinWidth = 680; MinHeight = 420;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Ui.Frame(this);
-        var layout = new DockPanel { Margin = new(24) };
-        Content = layout;
-        var top = new StackPanel { Margin = new(0,0,0,12) };
-        DockPanel.SetDock(top, Dock.Top);
-        layout.Children.Add(top);
-        var heading = new TextBlock { Text = "使用统计" };
-        heading.SetResourceReference(FrameworkElement.StyleProperty, "PageTitle");
-        top.Children.Add(heading);
-        var hint = Ui.Text(top, "前台使用时间约每2秒更新。浏览器应用时间包含网页时间，两者不能相加。缺失观察单独记录为未知时长。");
-        hint.SetResourceReference(FrameworkElement.StyleProperty, "Hint");
-        var refresh = Ui.Button(top, "刷新统计", () => {});
-        refresh.MinWidth = 104;
-        var label = Ui.Text(top, "");
-        var grid = new DataGrid { IsReadOnly = true, AutoGenerateColumns = true, CanUserAddRows = false, RowHeight = 39 };
-        grid.AutoGeneratingColumn += (_, e) =>
-        {
-            if (e.PropertyName == "已知分钟")
-                e.Column = new DataGridTemplateColumn
-                {
-                    Header = e.Column.Header, SortMemberPath = e.PropertyName, Width = 136,
-                    ClipboardContentBinding = new Binding(e.PropertyName),
-                    CellTemplate = (DataTemplate)FindResource("StatisticsDuration")
-                };
-            else if (e.PropertyName == "名称" && e.Column is DataGridTextColumn name)
-            {
-                name.Width = new DataGridLength(1, DataGridLengthUnitType.Star);
-                name.MinWidth = 150;
-                var text = new Style(typeof(TextBlock), name.ElementStyle);
-                text.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
-                text.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new Binding(e.PropertyName)));
-                name.ElementStyle = text;
-            }
-            else
-                e.Column.MinWidth = e.PropertyName == "类别" ? 66 : 90;
-        };
-        var card = new Border { Child = grid, Padding = new(6) };
-        card.SetResourceReference(FrameworkElement.StyleProperty, "Card");
-        layout.Children.Add(card);
+        this.connection = connection;
+        Title = "专注计划 · 浏览器保护设置";
+        var p = Ui.Layout(this, "浏览器保护");
+        Height = 640;
+        Ui.Section(p, "连接状态");
+        var state = new DockPanel();
+        p.Children.Add(state);
+        var refresh = Ui.Button(state, "刷新连接状态", () => {});
+        refresh.MinWidth = 120;
+        refresh.VerticalAlignment = VerticalAlignment.Top;
+        DockPanel.SetDock(refresh, Dock.Right);
+        status = Ui.Text(state, "正在读取连接状态…");
+        refresh.Click += async (_, _) => await Refresh();
+        Loaded += async (_, _) => await Refresh();
 
-        async Task Load()
-        {
-            try
-            {
-                var reply = await connection.CallAsync(new() { Command = Command.GetActivities });
-                if (!reply.Ok) { label.Text = reply.Message; return; }
-                var rows = reply.Activities?.Select(r => new
-                {
-                    日期 = r.Day, 时区 = r.Zone, 类别 = r.Kind switch { "app" => "应用", "site" => "网站", _ => "缺口" },
-                    名称 = r.Name, 已知分钟 = Math.Round(TimeSpan.FromTicks(r.KnownTicks).TotalMinutes, 2),
-                    未知分钟 = Math.Round(TimeSpan.FromTicks(r.UnknownTicks).TotalMinutes, 2)
-                }).ToArray();
-                grid.Tag = Math.Max(1, rows?.Select(r => r.已知分钟).DefaultIfEmpty().Max() ?? 0);
-                grid.ItemsSource = rows;
-                label.Text = reply.Message;
-            }
-            catch (Exception e) { label.Text = "统计未能读取：" + e.Message; }
-        }
-        refresh.Click += async (_, _) => await Load();
-        Loaded += async (_, _) => await Load();
+        Ui.Section(p, "1   打开扩展页面，开启开发者模式");
+        var browsers = new WrapPanel();
+        p.Children.Add(browsers);
+        Ui.Button(browsers, "打开 Edge 扩展页面", () => Ui.Open(Ui.Browser("Edge"), "edge://extensions"));
+        Ui.Button(browsers, "打开 Chrome 扩展页面", () => Ui.Open(Ui.Browser("Chrome"), "chrome://extensions"));
+
+        Ui.Section(p, "2   点击「加载已解压的扩展程序」，选择组件文件夹");
+        string folder = Path.Combine(connection.Root ?? connection.BundleRoot, "Extension");
+        Ui.Text(p, folder).SetResourceReference(FrameworkElement.StyleProperty, "Hint");
+        var paths = new WrapPanel();
+        p.Children.Add(paths);
+        Ui.Button(paths, "复制组件文件夹路径", () => Clipboard.SetText(folder));
+        Ui.Button(paths, "打开组件文件夹", () => Ui.Open("explorer.exe", folder));
+
+        Ui.Section(p, "3   返回这里刷新状态，确认组件已连接后再启用网站规则");
+        Ui.Text(p, "更新后请点击现有组件的“重新加载”。正式商店部署尚未完成。");
+        Ui.Text(p, "网站规则支持域名、具体页面、* 通配符、白名单、时段、循环和额度。启用网站保护期间，组件失联会限制受管理浏览器联网。关闭界面不影响后台。");
     }
+    async Task Refresh(){try{var reply=await connection.CallAsync(new());var web=reply.Status?.Websites;status.Text=web is null?reply.Message:$"已确认组件：{web.ConnectedProfiles} 个配置文件；前台采集：{(web.ForegroundAgentHealthy?"正常":"等待连接")}\n"+(web.Fault??"");}catch(Exception e){status.Text="连接失败："+e.Message;}}
 }
 internal sealed class DiagnosticsWindow:Window {
     public DiagnosticsWindow(BetaConnection connection){Title="专注计划 · 诊断与卸载";var p=Ui.Layout(this,"诊断与管理");var feedback=Ui.Text(p,"规则修改和正常卸载都必须遵守当前锁定和等待条件。关闭界面不会停止后台。 ");
-        var export=Ui.Button(p,"导出规则、用量和日志",()=>{});export.Click+=async(_,_)=>{try{var picker=new OpenFolderDialog{Title="选择导出位置"};if(picker.ShowDialog(this)!=true)return;string folder=Path.Combine(picker.FolderName,"aict-beta-"+DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfffZ"));Directory.CreateDirectory(folder);foreach(var pair in new[]{(Command.ExportJson,"rules-and-usage.json"),(Command.ExportCsv,"quota-usage.csv"),(Command.ExportActivityCsv,"application-site-usage.csv")})try{var r=await connection.CallAsync(new(){Command=pair.Item1});File.WriteAllText(Path.Combine(folder,pair.Item2),r.ExportText??PolicyJson.Serialize(r),new System.Text.UTF8Encoding(true));}catch(Exception e){File.WriteAllText(Path.Combine(folder,pair.Item2+".error.txt"),e.Message);}
+        Ui.Section(p, "数据与后台服务");
+        var actions = new WrapPanel();
+        p.Children.Add(actions);
+        var export=Ui.Button(actions,"导出规则、用量和日志",()=>{});export.Click+=async(_,_)=>{try{var picker=new OpenFolderDialog{Title="选择导出位置"};if(picker.ShowDialog(this)!=true)return;string folder=Path.Combine(picker.FolderName,"aict-beta-"+DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfffZ"));Directory.CreateDirectory(folder);foreach(var pair in new[]{(Command.ExportJson,"rules-and-usage.json"),(Command.ExportCsv,"quota-usage.csv"),(Command.ExportActivityCsv,"application-site-usage.csv")})try{var r=await connection.CallAsync(new(){Command=pair.Item1});File.WriteAllText(Path.Combine(folder,pair.Item2),r.ExportText??PolicyJson.Serialize(r),new System.Text.UTF8Encoding(true));}catch(Exception e){File.WriteAllText(Path.Combine(folder,pair.Item2+".error.txt"),e.Message);}
             if(connection.Root is {} root){var files=Directory.EnumerateFiles(Path.Combine(root,"state"),"*",SearchOption.AllDirectories).Where(f=>f.EndsWith(".json",StringComparison.OrdinalIgnoreCase)||f.EndsWith(".jsonl",StringComparison.OrdinalIgnoreCase));foreach(string src in files){var info=new FileInfo(src);if((info.Attributes&FileAttributes.ReparsePoint)!=0 || info.Length>64*1024*1024)continue;string dest=Path.Combine(folder,"state",Path.GetRelativePath(Path.Combine(root,"state"),src));Directory.CreateDirectory(Path.GetDirectoryName(dest)!);using var input=new FileStream(src,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);using var output=File.Create(dest);await input.CopyToAsync(output);}}
             if(connection.Root is {} installation){string id=Path.GetFileName(installation)[10..];string agentLog=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AICT","beta-agent-"+id+".log");foreach(string suffix in new[]{"",".previous"})if(File.Exists(agentLog+suffix)){var info=new FileInfo(agentLog+suffix);if(info.Length<2097152 && (info.Attributes&FileAttributes.ReparsePoint)==0)File.Copy(agentLog+suffix,Path.Combine(folder,"agent.log"+suffix));}}
             if(connection.Root is {} viewerInstallation){string id=Path.GetFileName(viewerInstallation)[10..];foreach(string label in new[]{"viewer-worker-"+id,"viewer-state-"+id,"desktop-startup"})foreach(string suffix in new[]{"",".previous"}){string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AICT",label+".log"+suffix);if(File.Exists(file)){var info=new FileInfo(file);if(info.Length<2097152&&(info.Attributes&FileAttributes.ReparsePoint)==0)File.Copy(file,Path.Combine(folder,label+".log"+suffix));}}}
             var hashes=Directory.GetFiles(folder,"*",SearchOption.AllDirectories).Select(f=>Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(f)))+"  "+Path.GetRelativePath(folder,f).Replace('\\','/')).ToArray();File.WriteAllLines(Path.Combine(folder,"SHA256SUMS.txt"),hashes);feedback.Text="已导出："+folder;Ui.Open("explorer.exe",folder);
         }catch(Exception e){feedback.Text="导出未完成："+e.Message;}};
-        var repair=Ui.Button(p,"启动 / 修复后台（保留规则）",()=>{});repair.Click+=async(_,_)=>{try{if(connection.Root is null)return;await Platform.Install(true,connection.Root);feedback.Text="后台已尝试恢复，请关闭此窗口查看状态。";}catch(Exception e){feedback.Text=e.Message;}};
-        var uninstall=Ui.Button(p,"申请正常卸载",()=>{});uninstall.Click+=async(_,_)=>{if(MessageBox.Show(this,"提交卸载申请？后台会按当前延迟和锁定条件决定何时生效；规则和日志保留。","卸载申请",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;try{var s=await connection.CallAsync(new());var r=await connection.CallAsync(new(){Command=Command.RequestUninstall,EditToken=s.Status?.EditToken});feedback.Text=r.Message;}catch(Exception e){feedback.Text=e.Message;}};
+        var repair=Ui.Button(actions,"启动 / 修复后台（保留规则）",()=>{});repair.Click+=async(_,_)=>{try{if(connection.Root is null)return;await Platform.Install(true,connection.Root);feedback.Text="后台已尝试恢复，请关闭此窗口查看状态。";}catch(Exception e){feedback.Text=e.Message;}};
+        Ui.Section(p, "卸载与恢复");
+        var uninstall=Ui.Button(p,"申请正常卸载",()=>{});
+        uninstall.SetResourceReference(Control.ForegroundProperty, "Error");
+        uninstall.Click+=async(_,_)=>{if(MessageBox.Show(this,"提交卸载申请？后台会按当前延迟和锁定条件决定何时生效；规则和日志保留。","卸载申请",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;try{var s=await connection.CallAsync(new());var r=await connection.CallAsync(new(){Command=Command.RequestUninstall,EditToken=s.Status?.EditToken});feedback.Text=r.Message;}catch(Exception e){feedback.Text=e.Message;}};
         Ui.Text(p,"高级故障恢复：仅用于误封或损坏。安装目录中单独提供“管理员恢复工具.exe”，需要管理员确认及恢复短语；它会解除本软件的限制。正常使用无需运行它。");Ui.Button(p,"打开安装目录",()=>Ui.Open("explorer.exe",connection.Root??connection.BundleRoot));
     }
 }

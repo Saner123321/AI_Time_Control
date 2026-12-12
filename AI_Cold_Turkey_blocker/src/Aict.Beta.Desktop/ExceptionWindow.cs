@@ -22,8 +22,13 @@ internal sealed class ExceptionWindow:Window {
         view.Filter=o=>o is Row r && (groupFilter.SelectedIndex<=0 || r.Category==groupFilter.SelectedItem?.ToString()) && (search.Text.Length==0 || (r.Pattern+"\n"+r.Note+"\n"+r.Category).Contains(search.Text,StringComparison.OrdinalIgnoreCase));
         var p=new DockPanel{Margin=new(24)};Content=p;
         var top=new StackPanel();DockPanel.SetDock(top,Dock.Top);p.Children.Add(top);
-        var heading=new TextBlock{Text="网站例外"};heading.SetResourceReference(FrameworkElement.StyleProperty,"PageTitle");top.Children.Add(heading);
-        var hint=new TextBlock{Text="备注和分组用于整理。完成后回到主窗口提交；新增或修改网址仍按原来的等待时间生效。",Margin=new(0,8,0,12)};hint.SetResourceReference(FrameworkElement.StyleProperty,"Hint");top.Children.Add(hint);
+        top.Children.Add(Ui.Banner("网站例外"));
+        var hint=new TextBlock{Text="备注和分组用于整理。完成后回到主窗口提交；新增或修改网址仍按原来的等待时间生效。"};
+        hint.SetResourceReference(FrameworkElement.StyleProperty,"Hint");
+        var body=new Border{Child=hint,Padding=new(16,10,16,10)};
+        body.SetResourceReference(FrameworkElement.StyleProperty,"PanelBody");
+        top.Children.Add(body);
+        table.SetResourceReference(FrameworkElement.StyleProperty,"Table");
         var filters=new DockPanel();var searchLabel=new TextBlock{Text="搜索网址 / 备注 / 分组",VerticalAlignment=VerticalAlignment.Center,Margin=new(0,0,10,0)};filters.Children.Add(searchLabel);filters.Children.Add(search);filters.Children.Add(new TextBlock{Text="分组",Margin=new(16,0,8,0),VerticalAlignment=VerticalAlignment.Center});filters.Children.Add(groupFilter);top.Children.Add(filters);
         var bar=new WrapPanel();top.Children.Add(bar);AddButton(bar,"＋ 添加例外",()=>Edit(null));AddButton(bar,"编辑选中项",()=>{if(table.SelectedItem is Row r)Edit(r);else message.Text="请先选择一条例外。";});AddButton(bar,"批量粘贴…",Bulk);AddButton(bar,"移动到分组…",MoveGroup);AddButton(bar,"移除选中项",()=>{var selected=table.SelectedItems.Cast<Row>().ToArray();foreach(var r in selected)rows.Remove(r);Refresh();message.Text="已从草稿移除 "+selected.Length+" 条，提交前不会改变后台规则。";});
         var bottom=new StackPanel();DockPanel.SetDock(bottom,Dock.Bottom);p.Children.Add(bottom);bottom.Children.Add(count);bottom.Children.Add(message);

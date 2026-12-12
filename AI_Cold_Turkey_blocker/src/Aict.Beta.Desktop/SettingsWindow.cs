@@ -5,12 +5,14 @@ using Aict.Startup;
 namespace Aict.Beta.Desktop;
 internal sealed class SettingsWindow:Window {
     internal SettingsWindow(BetaConnection connection){
-        Title="专注计划 · 软件设置";var panel=Ui.Layout(this,"启动与界面");Height=470;MinHeight=300;
-        var checkbox=new CheckBox{Content="开机自启动（登录 Windows 后驻留托盘）",Margin=new Thickness(0,12,0,8),IsEnabled=connection.IsService};panel.Children.Add(checkbox);
+        Title="专注计划 · 软件设置";var panel=Ui.Layout(this,"软件设置");Height=570;MinHeight=300;
+        Ui.Section(panel, "启动与界面");
+        var checkbox=new CheckBox{Content="开机自启动（登录 Windows 后驻留托盘）",Margin=new Thickness(0,12,0,8),IsEnabled=connection.IsService && !connection.Simulated};panel.Children.Add(checkbox);
         Ui.Text(panel,"自启动时不弹出主窗口。双击右下角图标或从开始菜单打开即可查看规则。关闭窗口仍保留托盘，右键图标可退出界面。");
         Ui.Text(panel,"这项设置只控制界面；后台封锁、使用记录采集和观看保护会继续自动运行。");
         var status=Ui.Text(panel,"");
-        if(!connection.IsService){status.Text="界面预览中不修改开机启动设置。";return;}
+        if(!connection.IsService || connection.Simulated){status.Text="界面预览中不修改开机启动设置。";return;}
+        Ui.Section(panel, "设备与版本");
         Ui.Button(panel,"跨设备同步…",()=>new DeviceSyncWindow(connection.Root!){Owner=this}.ShowDialog());
         UpdateControls.Add(panel,this,connection.Root!);
         LoginStartup startup;string sid=WindowsIdentity.GetCurrent().User!.Value;

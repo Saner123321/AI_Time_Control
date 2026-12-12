@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -133,8 +134,10 @@ internal static class AppearanceSelfTest
         Require(appearance.Current == Expected with { WallpaperPath = path }, "保存外观后配置不一致");
         await Render(main, Path.Combine(output, "wallpaper.png"));
 
+        using var rewards = new RewardClient(output, output);
         foreach (var (window, file) in new (Window, string)[]
         {
+            (new RewardWindow(connection, rewards), "rewards.png"),
             (new FocusWindow(connection), "focus.png"),
             (new StatisticsWindow(connection), "statistics.png"),
             (new SettingsWindow(connection), "settings.png"),
@@ -146,17 +149,76 @@ internal static class AppearanceSelfTest
             await ShowDialog(window, async () =>
             {
                 await Idle(window);
-                if (window is StatisticsWindow)
+                if (window is StatisticsWindow statistics)
                 {
-                    var table = FindVisual<DataGrid>(window);
-                    table.Tag = 35d;
-                    table.ItemsSource = new[]
-                    {
-                        new { 日期 = "示例", 时区 = "上海", 类别 = "应用", 名称 = "文档编辑器", 已知分钟 = 35d, 未知分钟 = 0d },
-                        new { 日期 = "示例", 时区 = "上海", 类别 = "网站", 名称 = "文档站点", 已知分钟 = 16d, 未知分钟 = 0d }
-                    };
+                    statistics.Width = statistics.MinWidth;
+                    statistics.Height = statistics.MinHeight;
+                    statistics.ShowActivities(Enumerable.Range(1, 1600).Select(i =>
+                        new ActivityCounter("2026-12-11", "Asia/Shanghai", "site", "", $"site{i}.example.org", i * TimeSpan.TicksPerSecond, 0)), "界面自测");
+                    await Idle(statistics);
+                    Require(statistics.Table.Items.Count == 1600 && statistics.Table.ItemContainerGenerator.ContainerFromIndex(1599) is null,
+                        "统计长列表没有虚拟化");
+                    Require(statistics.Table.Columns.All(c => c.ActualWidth >= 80), "小窗口统计列过窄");
+                    await Render(statistics, Path.Combine(output, "statistics-compact.png"));
+                    statistics.Width = 990;
+                    statistics.Height = 700;
+                    statistics.ShowActivities([
+                        new("2026-12-10", "上海", "app", "", "文档编辑器", TimeSpan.FromMinutes(35).Ticks, 0),
+                        new("2026-12-10", "上海", "site", "", "docs.example.org", TimeSpan.FromMinutes(16).Ticks, 0),
+                        new("2026-12-10", "上海", "app", "", "音乐播放器", TimeSpan.FromMinutes(8).Ticks, 0),
+                        new("2026-12-11", "上海", "gap", "", "观察缺口", 0, TimeSpan.FromMinutes(3).Ticks),
+                        new("2026-12-11", "上海", "site", "", "learn.example.org", TimeSpan.FromMinutes(24).Ticks, 0)
+                    ], "界面自测 · 示例数据");
+                    statistics.Sites.IsChecked = true;
+                    statistics.Query.Text = "DOCS";
                     await Idle(window);
-                    Require(FindVisual<ProgressBar>(table).Maximum == 35, "统计图表未使用正确的绘制比例");
+                    Require(statistics.Table.Items.Count == 1 && FindVisual<ProgressBar>(statistics.Table).Maximum == 35,
+                        "筛选后统计数量或时长比例异常");
+                    statistics.Query.Text = "不存在";
+                    Require(statistics.Table.Items.Count == 0, "统计空结果异常");
+                    statistics.Clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    statistics.Gaps.IsChecked = true;
+                    Require(statistics.Table.Items.Count == 1, "缺口筛选异常");
+                    statistics.All.IsChecked = true;
+                    Require(statistics.Table.Items.Count == 5, "统计未恢复完整列表");
+                    var theme = appearance.Current;
+                    appearance.Preview(theme with { Theme = ColorMode.Light }, appearance.Image);
+                    await Render(statistics, Path.Combine(output, "statistics-light.png"));
+                    appearance.Preview(theme, appearance.Image);
+                }
+                if (window is RewardWindow reward)
+                {
+                    using var sample = JsonDocument.Parse("""
+                        {"balance":85,"earned_today":35,"focus_seconds":4380,"regular_today":35,"cap":60,
+                         "daily_rule":{"level":2,"reason":"full","focus_minutes":25,"cards_per_minute":3,"card_cap":20,"full_bonus":10},
+                         "windows":{"supported":true,"group_id":"example","ends":1797004800000,"eligible":true},
+                         "sync":{"Anki":"已同步","Todoist":"已同步"},"tasks":[],
+                         "audit":[{"at":1797004800000,"kind":"earned","minutes":10,"detail":"focus_block"},
+                                  {"at":1797003000000,"kind":"redeemed","minutes":10,"detail":"windows"},
+                                  {"at":1797002400000,"kind":"earned","minutes":1,"detail":"anki_card_created"},
+                                  {"at":1797001000000,"kind":"earned","minutes":5,"detail":"first_10m"}]}
+                        """);
+                    reward.rules.ItemsSource = new[] { new RuleGroup { Id = Guid.NewGuid(), Name = "休闲时间" } };
+                    reward.rules.SelectedIndex = 0;
+                    reward.PresentAccount(sample.RootElement);
+                    Require(reward.redeem.IsEnabled && !reward.minutes.IsReadOnly && reward.audit.Items.Count == 4
+                        && reward.FocusValue.Text == "73 分 0 秒" && reward.RegularProgress.Value == 35, "奖励摘要或兑换显示异常");
+                    var theme = appearance.Current;
+                    appearance.Preview(theme with { Theme = ColorMode.Light }, appearance.Image);
+                    await Render(reward, Path.Combine(output, "rewards-light.png"));
+                    appearance.Preview(theme, appearance.Image);
+                    using var waiting = JsonDocument.Parse("""
+                        {"balance":null,"windows":{"supported":false,"group_id":null},"sync":{},"tasks":[],"audit":[]}
+                        """);
+                    reward.PresentAccount(waiting.RootElement);
+                    Require(!reward.redeem.IsEnabled && reward.minutes.IsReadOnly && reward.BalanceValue.Text == "—"
+                        && reward.RegularProgress.Visibility == Visibility.Collapsed, "等待同步时显示了过期奖励");
+                    reward.Width = reward.MinWidth;
+                    reward.Height = reward.MinHeight;
+                    await Render(reward, Path.Combine(output, "rewards-compact.png"));
+                    reward.Width = 926;
+                    reward.Height = 785;
+                    reward.PresentAccount(sample.RootElement);
                 }
                 await Render(window, Path.Combine(output, file));
             });
