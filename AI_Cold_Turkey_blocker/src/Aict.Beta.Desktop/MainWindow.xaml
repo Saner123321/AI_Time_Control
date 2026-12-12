@@ -23,14 +23,22 @@
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <StackPanel>
-                <StackPanel Orientation="Horizontal" Margin="2,0,0,22">
-                    <Border Width="36" Height="36" CornerRadius="10" Background="{DynamicResource Accent}" Margin="0,0,10,0">
-                        <TextBlock Text="&#xE916;" Style="{StaticResource Symbol}" FontSize="19"
-                                   Foreground="{DynamicResource OnAccent}" HorizontalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" Margin="2,0,0,18">
+                    <Border Width="38" Height="38" CornerRadius="11" Background="{DynamicResource Accent}" Margin="0,0,10,0">
+                        <Grid Width="26" Height="26">
+                            <Ellipse Width="6" Height="6" Margin="0,3,4,0" HorizontalAlignment="Right" VerticalAlignment="Top" Fill="{DynamicResource OnAccent}"/>
+                            <Path Data="M2,20 L10,6 18,20Z M15,15 L19,11 24,20 H18" Stroke="{DynamicResource OnAccent}"
+                                  StrokeLineJoin="Round" StrokeThickness="1.8"/>
+                        </Grid>
                     </Border>
                     <TextBlock Text="专注计划" FontWeight="SemiBold" FontSize="20" VerticalAlignment="Center"/>
                 </StackPanel>
-                <TextBlock x:Name="RuleListCaption" Text="正在生效的规则" Style="{StaticResource Section}" Margin="2,0,0,8"/>
+                <DockPanel>
+                    <Border DockPanel.Dock="Right" Background="{DynamicResource Soft}" CornerRadius="9" Padding="8,1" Margin="0,0,2,8">
+                        <TextBlock Text="{Binding Items.Count, ElementName=Rules}" Foreground="{DynamicResource Muted}"/>
+                    </Border>
+                    <TextBlock FontSize="14" x:Name="RuleListCaption" Text="正在生效的规则" Style="{StaticResource Section}" Margin="2,0,0,8"/>
+                </DockPanel>
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="6"/><ColumnDefinition/></Grid.ColumnDefinitions>
                     <Button x:Name="CurrentViewButton" Content="正在生效" Style="{StaticResource RuleTab}" Click="ShowCurrentRules" IsEnabled="False"/>
@@ -42,7 +50,12 @@
                      Padding="0" Margin="0,0,0,8" ItemContainerStyle="{StaticResource RuleItem}"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="规则列表">
                 <ListBox.ItemTemplate>
-                    <DataTemplate><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding}"/></DataTemplate>
+                    <DataTemplate>
+                        <DockPanel>
+                            <TextBlock Text="&#xE8FD;" Style="{StaticResource Symbol}" Margin="0,0,9,0" FontSize="13"/>
+                            <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding}"/>
+                        </DockPanel>
+                    </DataTemplate>
                 </ListBox.ItemTemplate>
             </ListBox>
             <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Outline}" Padding="0,7,0,6">
@@ -70,7 +83,7 @@
             <Border Grid.Row="3" Style="{StaticResource Card}" Padding="10,8">
                 <StackPanel>
                     <TextBlock x:Name="BackendState" Text="后台：连接中…" FontWeight="SemiBold" TextWrapping="Wrap" Margin="2,0,0,2"/>
-                    <Expander Header="执行、用量与导出" HorizontalContentAlignment="Stretch" IsExpanded="True">
+                    <Expander Header="执行、用量与导出" HorizontalContentAlignment="Stretch" IsExpanded="False">
                         <ScrollViewer MaxHeight="130" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="0,3,5,0">
                                 <TextBlock x:Name="ExecutionText" Text="系统执行：未接入" Style="{StaticResource Hint}" Margin="0,3"/>
@@ -87,84 +100,109 @@
 
         <Grid Grid.Column="1">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <StackPanel Margin="28,20,28,10">
-                <Grid Margin="0,0,0,12">
-                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="规则编辑" Style="{StaticResource PageTitle}"/>
-                        <TextBlock x:Name="DraftState" Text="草稿仅在点击提交后保存" Style="{StaticResource Hint}" Foreground="{DynamicResource Ink}" Margin="0,4,12,0"/>
-                    </StackPanel>
-                    <Button Grid.Column="1" Click="OpenAdaptiveFocus" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"
-                            VerticalAlignment="Center" AutomationProperties.Name="自适应专注">
-                        <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE916;" Style="{StaticResource Symbol}" Margin="0,0,8,0"/><TextBlock Text="自适应专注"/></StackPanel>
-                    </Button>
-                </Grid>
-                <Border Style="{StaticResource Card}" Padding="12,8" Margin="0,0,0,9">
-                    <DockPanel>
-                        <TextBlock DockPanel.Dock="Left" Text="&#xE946;" Style="{StaticResource Symbol}" Foreground="{DynamicResource AccentInk}" Margin="2,0,10,0"/>
-                        <TextBlock x:Name="ModeNotice" Text="规则交由后台执行。关闭界面不会解除限制；浏览器组件失联时，网站保护会限制受管理浏览器联网。" Style="{StaticResource Hint}"/>
-                    </DockPanel>
-                </Border>
+            <StackPanel Margin="24,16,24,6">
                 <Grid>
-                    <Border Background="{DynamicResource CardFill}" CornerRadius="12" IsHitTestVisible="False">
-                        <Border.Effect><DropShadowEffect Color="{DynamicResource ShadowColor}" ShadowDepth="2" BlurRadius="12" Opacity="0.15" RenderingBias="Performance"/></Border.Effect>
-                    </Border>
-                    <Border Style="{StaticResource Card}" Padding="14,9">
-                        <StackPanel>
-                            <TextBlock x:Name="PendingText" Text="正在读取待生效修改…" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,3"/>
-                            <TextBlock x:Name="CurrentReasonText" Text="正在确认封锁原因…" Style="{StaticResource Hint}" Margin="0,0,0,5"/>
-                            <WrapPanel>
-                                <Button Content="查看当前封锁原因…" Click="ShowBlockReasons"/>
-                                <Button x:Name="ReviewButton" Content="查看待生效内容" Click="ReviewPending" IsEnabled="False"/>
-                                <Button x:Name="CancelButton" Content="取消待生效修改" Click="CancelPending" IsEnabled="False"
-                                        ToolTip="保留当前规则"/>
-                            </WrapPanel>
+                    <local:Horizon/>
+                    <DockPanel Margin="20,12">
+                        <Button DockPanel.Dock="Right" Click="OpenAdaptiveFocus" Margin="12,0,0,0" Padding="15,8"
+                                VerticalAlignment="Center" AutomationProperties.Name="自适应专注">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE916;" Style="{StaticResource Symbol}" Margin="0,0,8,0"/>
+                                <TextBlock Text="自适应专注" FontWeight="SemiBold"/>
+                            </StackPanel>
+                        </Button>
+                        <StackPanel HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <TextBlock Text="规则编辑" Style="{StaticResource PageTitle}"/>
+                            <TextBlock x:Name="DraftState" Text="草稿仅在点击提交后保存" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
                         </StackPanel>
-                    </Border>
+                    </DockPanel>
                 </Grid>
+                <Border Style="{StaticResource Card}" CornerRadius="0,0,12,12" Padding="16,9">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="查看封锁原因" Click="ShowBlockReasons" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            <StackPanel>
+                                <TextBlock x:Name="PendingText" Text="正在读取待生效修改…" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="CurrentReasonText" Text="正在确认封锁原因…" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <WrapPanel>
+                            <WrapPanel.Style>
+                                <Style TargetType="WrapPanel">
+                                    <Setter Property="Margin" Value="0,5,0,0"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsEnabled, ElementName=ReviewButton}" Value="False">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </WrapPanel.Style>
+                            <Button x:Name="ReviewButton" Content="查看待生效内容" Click="ReviewPending" IsEnabled="False"/>
+                            <Button x:Name="CancelButton" Content="取消待生效修改" Click="CancelPending" IsEnabled="False" ToolTip="保留当前规则"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <StackPanel x:Name="SectionLinks" Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button Content="概览" Style="{StaticResource Jump}" Tag="{Binding ElementName=Overview}" Click="JumpToSection"/>
+                    <Button Content="限制内容" Style="{StaticResource Jump}" Tag="{Binding ElementName=Targets}" Click="JumpToSection"/>
+                    <Button Content="日程" Style="{StaticResource Jump}" Tag="{Binding ElementName=Schedule}" Click="JumpToSection"/>
+                    <Button Content="时间额度" Style="{StaticResource Jump}" Tag="{Binding ElementName=Quota}" Click="JumpToSection"/>
+                    <Button Content="倒计时与延迟" Style="{StaticResource Jump}" Tag="{Binding ElementName=Delay}" Click="JumpToSection"/>
+                </StackPanel>
             </StackPanel>
-
-            <ScrollViewer x:Name="EditorScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled" Padding="28,4,28,12">
-                <StackPanel>
-                    <Border Style="{StaticResource Card}" Margin="0,0,0,12" Padding="14,10,14,6">
-                        <StackPanel>
-                            <TextBlock x:Name="RewardTrendPeriod" Text="近 14 天" Style="{StaticResource Hint}" Margin="2,0,0,5"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="22"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <ScrollViewer x:Name="EditorScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" ScrollChanged="TrackSection"
+                          HorizontalScrollBarVisibility="Disabled" Padding="24,2,24,12">
+                <StackPanel x:Name="EditorContent">
+                    <StackPanel x:Name="Overview">
+                        <DockPanel Margin="2,2,2,8">
+                            <TextBlock x:Name="RewardTrendPeriod" DockPanel.Dock="Right" Text="近 14 天" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TrendReadout" DockPanel.Dock="Right" Foreground="{DynamicResource Ink}" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            <TextBlock Text="每日趋势" FontWeight="SemiBold" FontSize="15"/>
+                        </DockPanel>
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Style="{StaticResource Card}" Padding="14,10,14,7">
                                 <StackPanel>
-                                    <DockPanel Margin="2,0,4,0">
-                                        <TextBlock x:Name="RewardTrendToday" DockPanel.Dock="Right" Style="{StaticResource Hint}"/>
-                                        <TextBlock Text="奖励曲线" FontWeight="SemiBold" Foreground="{DynamicResource AccentInk}"/>
+                                    <DockPanel>
+                                        <TextBlock x:Name="RewardTrendToday" DockPanel.Dock="Right" FontWeight="SemiBold" FontSize="15" Foreground="{DynamicResource Accent}"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE823;" Style="{StaticResource Symbol}" Foreground="{DynamicResource Accent}" Margin="0,0,7,0"/>
+                                            <TextBlock Text="奖励时间" VerticalAlignment="Center"/>
+                                        </StackPanel>
                                     </DockPanel>
-                                    <local:DailyTrendChart x:Name="RewardTrend" Height="102" LineBrush="{DynamicResource Accent}"
+                                    <local:DailyTrendChart x:Name="RewardTrend" Initialized="ConnectTrend" Height="104" Margin="0,6,0,0" LineBrush="{DynamicResource Accent}"
                                                           AutomationProperties.Name="每日获得的奖励分钟数"/>
                                 </StackPanel>
-                                <StackPanel Grid.Column="2">
-                                    <DockPanel Margin="2,0,4,0">
-                                        <TextBlock x:Name="FocusTrendToday" DockPanel.Dock="Right" Style="{StaticResource Hint}"/>
-                                        <TextBlock Text="专注时间曲线" FontWeight="SemiBold" Foreground="{DynamicResource Good}"/>
+                            </Border>
+                            <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14,10,14,7">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock x:Name="FocusTrendToday" DockPanel.Dock="Right" FontWeight="SemiBold" FontSize="15" Foreground="{DynamicResource Good}"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE916;" Style="{StaticResource Symbol}" Foreground="{DynamicResource Good}" Margin="0,0,7,0"/>
+                                            <TextBlock Text="有效专注" VerticalAlignment="Center"/>
+                                        </StackPanel>
                                     </DockPanel>
-                                    <local:DailyTrendChart x:Name="FocusTrend" Height="102" LineBrush="{DynamicResource Good}"
+                                    <local:DailyTrendChart x:Name="FocusTrend" Initialized="ConnectTrend" Height="104" Margin="0,6,0,0" LineBrush="{DynamicResource Good}"
                                                           AutomationProperties.Name="每日有效专注分钟数"/>
                                 </StackPanel>
-                            </Grid>
-                        </StackPanel>
-                    </Border>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
                 <StackPanel x:Name="Editor" IsEnabled="False">
                     <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                         <StackPanel>
-                            <Label Content="规则名称" Target="{Binding ElementName=RuleName}" Padding="0" Margin="0,0,0,4"/>
-                            <TextBox x:Name="RuleName" AutomationProperties.Name="规则名称"/>
-                            <WrapPanel Margin="0,7,0,0">
-                                <CheckBox x:Name="Enabled" Content="启用此规则"/>
+                            <DockPanel>
+                                <Label Content="规则名称" Target="{Binding ElementName=RuleName}" Padding="0" Margin="0,0,14,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                <CheckBox DockPanel.Dock="Right" x:Name="Enabled" Content="启用此规则" Margin="18,0,0,0" VerticalAlignment="Center"/>
                                 <CheckBox x:Name="LockWhile" Visibility="Collapsed"/>
-                            </WrapPanel>
+                                <TextBox x:Name="RuleName" AutomationProperties.Name="规则名称"/>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
-                    <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                    <Border x:Name="Targets" Style="{StaticResource Card}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="限制哪些内容" Style="{StaticResource Section}"/>
+                            <TextBlock Text="限制内容" Style="{StaticResource Section}"/>
                             <Grid>
                                 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/><ColumnDefinition/></Grid.ColumnDefinitions>
                                 <StackPanel>
@@ -214,14 +252,14 @@
                             </Grid>
                         </StackPanel>
                     </Border>
-                    <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                    <Border x:Name="Schedule" Style="{StaticResource Card}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="何时限制" Style="{StaticResource Section}"/>
+                            <TextBlock Text="日程与额度" Style="{StaticResource Section}"/>
                             <CheckBox x:Name="Always" Content="全天封锁（独立于额度）"/>
                             <TextBlock Text="每周硬封锁时段 · 到点直接封锁，与额度独立" Style="{StaticResource Hint}" Margin="0,8"/>
                             <StackPanel x:Name="WindowsPanel"/>
                             <Button Content="＋ 添加每周硬封锁时段" HorizontalAlignment="Left" Click="AddWindow"/>
-                            <Border Style="{StaticResource Inset}" Margin="0,10">
+                            <Border x:Name="Quota" Style="{StaticResource Inset}" Margin="0,10">
                                 <StackPanel>
                                     <CheckBox x:Name="QuotaEnabled" Content="启用可用时间额度" Margin="0,0,0,7"
                                               Checked="QuotaControlsChanged" Unchecked="QuotaControlsChanged"/>
@@ -266,7 +304,7 @@
                             <TextBlock x:Name="CycleAnchor" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
                         </StackPanel>
                     </Border>
-                    <Border Style="{StaticResource Card}">
+                    <Border x:Name="Delay" Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="倒计时封锁（任一条件命中即限制）" Style="{StaticResource Section}"/>
                             <WrapPanel>
@@ -294,15 +332,17 @@
             </ScrollViewer>
 
             <Border Grid.Row="2" Background="{DynamicResource CardFill}" BorderBrush="{DynamicResource Outline}"
-                    BorderThickness="0,1,0,0" Padding="28,8,22,10">
+                    BorderThickness="0,1,0,0" Padding="24,6,16,8">
                 <StackPanel>
-                    <WrapPanel>
+                    <DockPanel>
                         <Button x:Name="SubmitButton" Content="提交完整修改" Style="{StaticResource PrimaryButton}" Click="Submit" IsEnabled="False"/>
                         <Button Content="放弃草稿并重新读取" Click="ReloadDraft"/>
-                        <Button Content="从草稿中删除此规则" Click="DeleteRule" Foreground="{DynamicResource Error}"/>
-                    </WrapPanel>
+                        <Button Content="从草稿中删除此规则" Click="DeleteRule" Foreground="{DynamicResource Error}"
+                                HorizontalAlignment="Right" BorderBrush="Transparent" Background="Transparent"/>
+                    </DockPanel>
                     <TextBlock x:Name="Feedback" Text="正在连接专注计划后台…" TextWrapping="Wrap" Margin="0,3,0,0"
                                AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="ModeNotice" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
                     <TextBlock x:Name="FooterNotice" Text="提交后按当前配置的延迟和锁定等待。关闭窗口不会停止后台服务。"
                                Style="{StaticResource Hint}" Margin="0,3,0,0"/>
                 </StackPanel>

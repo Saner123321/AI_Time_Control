@@ -16,4 +16,12 @@
     <SolidColorBrush x:Key="Error" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}"/>
     <SolidColorBrush x:Key="BackdropVeil" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}"/>
     <Color x:Key="ShadowColor">#00000000</Color>
+    <SolidColorBrush x:Key="Sky" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}"/>
+    <SolidColorBrush x:Key="FarRidge" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}"/>
+    <SolidColorBrush x:Key="MidRidge" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}"/>
+    <SolidColorBrush x:Key="NearRidge" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}"/>
+    <SolidColorBrush x:Key="Forest" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}"/>
+    <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="SceneryOpacity">0</system:Double>
+    <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="NightOpacity">0</system:Double>
+    <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="SunOpacity">0</system:Double>
 </ResourceDictionary>

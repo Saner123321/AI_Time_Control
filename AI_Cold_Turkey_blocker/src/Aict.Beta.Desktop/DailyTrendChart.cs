@@ -20,11 +20,22 @@ public sealed class DailyTrendChart : FrameworkElement
     }
 
     TrendPoint[] points = [];
+    int hover = -1;
+    internal event Action<DateTimeOffset?>? HoverDayChanged;
+
+    internal string HighlightDay(DateTimeOffset? day)
+    {
+        hover = day is null ? -1 : Array.FindIndex(points, point => point.Day == day);
+        InvalidateVisual();
+        return hover >= 0 && points[hover].Minutes is double minutes ? $"{minutes:0.#} 分钟" : "暂无记录";
+    }
 
     internal void SetPoints(TrendPoint[] values)
     {
         if (points.SequenceEqual(values)) return;
         points = values;
+        HoverDayChanged?.Invoke(null);
+        hover = -1;
         InvalidateVisual();
     }
 
@@ -50,19 +61,49 @@ public sealed class DailyTrendChart : FrameworkElement
         dc.DrawLine(grid, new Point(Left, baseline), new Point(Left + PlotWidth, baseline));
         Label(dc, $"{ceiling:0} 分", Left - 6, Top - 6, muted, 1);
         Label(dc, "0", Left - 6, baseline - 7, muted, 1);
-        var line = new Pen(LineBrush, 2.2);
-        Point? previous = null;
-        for (int index = 0; index < points.Length; index++)
+        if (!SystemParameters.HighContrast && LineBrush is SolidColorBrush solid)
         {
-            if (points[index].Minutes is not double value)
+            var fill = new LinearGradientBrush(solid.Color, Color.FromArgb(0, solid.Color.R, solid.Color.G, solid.Color.B), new Point(0, Top), new Point(0, baseline))
             {
-                previous = null;
-                continue;
+                MappingMode = BrushMappingMode.Absolute, Opacity = 0.22
+            };
+            fill.Freeze();
+            // Stop the fill at missing days, just like the line.
+            var area = new StreamGeometry();
+            using (var path = area.Open())
+            {
+                for (int i = 0; i < points.Length; i++)
+                {
+                    if (points[i].Minutes is not double minutes) continue;
+                    if (i == 0 || points[i - 1].Minutes is null)
+                        path.BeginFigure(new Point(Position(i), baseline), true, true);
+                    path.LineTo(Plot(i, minutes), false, false);
+                    if (i == points.Length - 1 || points[i + 1].Minutes is null)
+                        path.LineTo(new Point(Position(i), baseline), false, false);
+                }
             }
-            var point = new Point(Position(index), baseline - value / ceiling * (baseline - Top));
-            if (previous is { } from) dc.DrawLine(line, from, point);
-            dc.DrawEllipse(LineBrush, null, point, 2.8, 2.8);
-            previous = point;
+            area.Freeze();
+            dc.DrawGeometry(fill, null, area);
+        }
+        if (hover >= 0)
+            dc.DrawLine(new Pen(muted, 1) { DashStyle = DashStyles.Dot },
+                new Point(Position(hover), Top), new Point(Position(hover), baseline));
+        var line = new Pen(LineBrush, 2.2);
+        Point Plot(int i, double minutes) => new(Position(i), baseline - minutes / ceiling * (baseline - Top));
+        for (int i = 0; i < points.Length; i++)
+        {
+            if (points[i].Minutes is not double minutes) continue;
+            var point = Plot(i, minutes);
+            if (i > 0 && points[i - 1].Minutes is double previous)
+                dc.DrawLine(line, Plot(i - 1, previous), point);
+        }
+        var center = TryFindResource("Field") as Brush ?? SystemColors.WindowBrush;
+        for (int i = 0; i < points.Length; i++)
+        {
+            if (points[i].Minutes is not double minutes) continue;
+            double radius = i == hover ? 4.5 : 2.6;
+            dc.DrawEllipse(center,
+                line, Plot(i, minutes), radius, radius);
         }
         foreach (int index in new[] { 0, points.Length / 2, points.Length - 1 }.Distinct())
         {
@@ -83,8 +124,13 @@ public sealed class DailyTrendChart : FrameworkElement
         base.OnMouseMove(e);
         if (points.Length == 0 || PlotWidth <= 0) return;
         double fraction = Math.Clamp((e.GetPosition(this).X - Left) / PlotWidth, 0, 1);
-        var point = points[(int)Math.Round(fraction * (points.Length - 1))];
-        string label = point.Minutes is double value ? $"{value:0.#} 分钟" : "暂无记录";
-        ToolTip = $"{point.Day:M月d日} · {label}";
+        int index = (int)Math.Round(fraction * (points.Length - 1));
+        if (hover != index) HoverDayChanged?.Invoke(points[index].Day);
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        HoverDayChanged?.Invoke(null);
     }
 }

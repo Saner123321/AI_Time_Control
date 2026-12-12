@@ -16,4 +16,12 @@
     <SolidColorBrush x:Key="Error" Color="#A02943"/>
     <SolidColorBrush x:Key="BackdropVeil" Color="#AFF0F3FA"/>
     <Color x:Key="ShadowColor">#35435078</Color>
+    <SolidColorBrush x:Key="Sky" Color="#E1EAFB"/>
+    <SolidColorBrush x:Key="FarRidge" Color="#A9B7E3"/>
+    <SolidColorBrush x:Key="MidRidge" Color="#8299D1"/>
+    <SolidColorBrush x:Key="NearRidge" Color="#556DAC"/>
+    <SolidColorBrush x:Key="Forest" Color="#304881"/>
+    <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="SceneryOpacity">1</system:Double>
+    <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="NightOpacity">0</system:Double>
+    <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="SunOpacity">1</system:Double>
 </ResourceDictionary>

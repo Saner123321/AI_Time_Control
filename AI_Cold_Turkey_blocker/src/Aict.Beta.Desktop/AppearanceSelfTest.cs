@@ -36,6 +36,33 @@ internal static class AppearanceSelfTest
         TestNativeFrame(main, appearance);
         var initial = appearance.Current;
         var editor = Find<ScrollViewer>(main, "EditorScroll");
+        var links = Find<StackPanel>(main, "SectionLinks").Children.OfType<Button>().ToArray();
+        double width = main.Width, height = main.Height;
+        main.Width = main.MinWidth;
+        main.Height = main.MinHeight;
+        await Idle(main);
+        foreach (var link in links.Reverse())
+        {
+            link.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Idle(main);
+            var target = (FrameworkElement)link.Tag;
+            var offset = target.TranslatePoint(new Point(), Find<StackPanel>(main, "EditorContent")).Y;
+            Require(Math.Abs(editor.VerticalOffset - Math.Min(editor.ScrollableHeight, offset)) < 2,
+                $"分区跳转偏移错误 · {link.Content}");
+            Require(System.Windows.Controls.Primitives.Selector.GetIsSelected(link), $"分区没有高亮 · {link.Content}");
+        }
+        await Render(main, Path.Combine(output, "compact.png"));
+        var reward = Find<DailyTrendChart>(main, "RewardTrend");
+        var focus = Find<DailyTrendChart>(main, "FocusTrend");
+        var sample = DateTimeOffset.FromUnixTimeMilliseconds(1797004800000);
+        Require(reward.HighlightDay(sample) == "暂无记录" && focus.HighlightDay(sample) == "暂无记录",
+            "缺失的趋势记录应保留为空");
+        Require(reward.HighlightDay(sample.AddDays(1)) == "15 分钟" && focus.HighlightDay(sample.AddDays(1)) == "58 分钟",
+            "联动趋势未按同一天显示");
+        reward.HighlightDay(null);
+        focus.HighlightDay(null);
+        main.Width = width;
+        main.Height = height;
         editor.ScrollToHome();
 
         var dialog = new AppearanceWindow(appearance) { Owner = main };

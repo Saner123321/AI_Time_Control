@@ -99,6 +99,20 @@
             <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource Soft}"/></Trigger>
         </Style.Triggers>
     </Style>
+    <Style x:Key="Jump" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Margin" Value="0,0,4,0"/>
+        <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource Soft}"/></Trigger>
+            <Trigger Property="Selector.IsSelected" Value="True">
+                <Setter Property="Background" Value="{DynamicResource Selection}"/>
+                <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
     <Style x:Key="RuleTab" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="Margin" Value="0"/>
         <Setter Property="Padding" Value="6,4"/>
