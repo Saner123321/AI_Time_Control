@@ -35,6 +35,7 @@ static class Agent {
         if(parent.Pid==0)throw new UnauthorizedAccessException("Unsupported native host parent process");
         using var input=Console.OpenStandardInput();using var output=Console.OpenStandardOutput();
         var windowProof=new BrowserWindowProof();
+        var materialObserver=new MaterialObserver(runId);
         bool previouslyUsingWindowProof=false;
         bool first=true;Trace("BrowserBridgeStarted",new{browser=Browser});
         try{await NativeBrowserBridge.Run(input,output,async incoming=>{
@@ -44,9 +45,13 @@ static class Agent {
                 Trace("BrowserOwnedWindowProof",new{browser=Browser,active=networkFocused});
                 previouslyUsingWindowProof=networkFocused;
             }
-            var sample=incoming with {Browser=Browser,NetworkFocused=networkFocused};
+            var materials=materialObserver.Current();
+            var sample=materials.Apply(incoming with {Browser=Browser,NetworkFocused=networkFocused});
             if(first){first=false;Trace("BrowserBridgeProtocol",new{browser=Browser,transportVersion=sample.TransportVersion});}
-            try{return await Call(new(){Command=Command.BrowserPulse,Browser=sample});}
+            try{
+                var response=await Call(new(){Command=Command.BrowserPulse,Browser=sample});
+                return response with {LocalStudyEnabled=!materials.Files.IsEmpty || !materials.Folders.IsEmpty};
+            }
             catch{string file=Path.Combine(Root,"state","cleanup-result.json");if(!File.Exists(file))throw;var receipt=PolicyJson.Parse<System.Text.Json.JsonElement>(File.ReadAllText(file));if(!receipt.GetProperty("completed").GetBoolean())throw;return new(true,"UNINSTALLED","卸载已经完成",BrowserPlan:new([],false));}
         });return 0;}finally{Trace("BrowserBridgeStopped",new{browser=Browser});}
     }

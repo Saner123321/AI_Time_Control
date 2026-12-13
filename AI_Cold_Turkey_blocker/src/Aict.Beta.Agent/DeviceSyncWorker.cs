@@ -7,6 +7,7 @@ internal static class DeviceSyncWorker {
     public static async Task Run(string runId,Func<Request,Task<Response>> call,CancellationToken stop) {
         string path=DeviceSyncSettings.SettingsPath(runId),statusPath=DeviceSyncSettings.StatusPath(runId);
         var deviceId=Guid.ParseExact(runId,"N");
+        var studySync=new StudySiteSync(runId);
         string? previous=null,previousPolicy=null,previousFile=null;
         long policyRevision=0;
         DateTimeOffset? mergedAt=null;
@@ -26,6 +27,8 @@ internal static class DeviceSyncWorker {
                 if(!response.Ok||response.Sync is null)throw new InvalidOperationException(response.Message);
                 var outgoing=response.Sync;
                 var notices=new List<string>();
+                var publishers=new List<Guid>();
+                bool conflictingPrimary=false;
                 var matches=Directory.EnumerateFiles(config.Folder,prefix+"*.bin")
                     .Where(file=>!file.Equals(ownFile,StringComparison.OrdinalIgnoreCase)
                         &&Guid.TryParseExact(Path.GetFileNameWithoutExtension(file).AsSpan(prefix.Length),"N",out _))
@@ -42,6 +45,8 @@ internal static class DeviceSyncWorker {
                     var peer=await call(new(){Command=Command.DeviceSync,Sync=new(deviceId,config.PublishRules,incoming)});
                     if(!peer.Ok||peer.Sync is null)throw new InvalidOperationException(peer.Message);
                     outgoing=peer.Sync;
+                    if(incoming.WebsiteRules is not null)publishers.Add(incoming.DeviceId);
+                    if(peer.Code is "SYNC_PRIMARY_CHANGED" or "SYNC_TWO_PRIMARY")conflictingPrimary=true;
                     string digest=Convert.ToHexString(SHA256.HashData(encrypted));
                     if(peer.Code is "SYNC_MERGED" or "SYNC_RULES_APPLIED" or "SYNC_RULES_QUEUED" or "SYNC_WAITING_LOCAL_EDIT"
                         &&readFrames.GetValueOrDefault(incoming.DeviceId)!=digest) {
@@ -61,6 +66,15 @@ internal static class DeviceSyncWorker {
                     previous=current;
                 }
                 message=notices.Count==0?response.Message:string.Join(" ",notices.Distinct());
+                try {
+                    if(config.PublishRules && publishers.Count==0)
+                        studySync.Publish(config.Folder,key,StudyMaterials.ReadLocal(runId));
+                    else if(!config.PublishRules && !conflictingPrimary && publishers.Count==1)
+                        studySync.Receive(config.Folder,key,publishers[0]);
+                } catch(Exception error) when(error is IOException or UnauthorizedAccessException or ArgumentException
+                    or CryptographicException or JsonException or FormatException or InvalidDataException) {
+                    message+=" 学习网站同步失败，稍后自动重试。";
+                }
             }catch(OperationCanceledException)when(stop.IsCancellationRequested){return;}
             catch(CryptographicException){message="无法验证同步文件。请确认两台设备使用相同配对密钥。";}
             catch(Exception e)when(e is IOException or ArgumentException or FormatException or UnauthorizedAccessException or JsonException or InvalidOperationException or OperationCanceledException){

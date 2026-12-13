@@ -254,8 +254,10 @@ public sealed class Authority:IDisposable {
                         approved=[..approved,video.Key];
                 }
                 state=state with {Usage=RuleEngine.Account(state.Policy,state.Usage,slice,studyVideos:approved.Length==0?null:approved.ToHashSet(StringComparer.Ordinal))};
+                bool reading=foreground is {MaterialIdleMinutes:>0}
+                    && agent!.IdleSeconds < foreground.MaterialIdleMinutes * 60;
                 bool studyViewing=known && state.Clock.Trusted && !state.UninstallReady && !TrialExpired
-                    && foreground is {Focused:true,StudyViewing:true};
+                    && foreground is {Focused:true} && (foreground.StudyViewing || reading);
                 recordActivity?.Invoke(new(state.Policy.TimeZoneId,slice,agent?.ApplicationName){StudyViewing=studyViewing});
             }
         }

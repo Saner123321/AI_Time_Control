@@ -22,8 +22,8 @@ namespace Aict.Core.Tests;
         using var authority=new Authority(state,clock,[],recordActivity:frames.Add);
         var browser=new BrowserSample("Edge",Guid.NewGuid().ToString("N"),"",true,true,"www.bilibili.com"){
             Url="https://www.bilibili.com/video/BV0000000001",ActiveTabId=1,StudyViewing=true};
-        async Task Observe(BrowserSample sample,string foreground="Edge",bool locked=false){
-            await authority.Handle(new(){Command=Command.AgentPulse,Agent=new(null,locked,90,foreground)},true);
+        async Task Observe(BrowserSample sample,string foreground="Edge",bool locked=false,double idle=90){
+            await authority.Handle(new(){Command=Command.AgentPulse,Agent=new(null,locked,idle,foreground)},true);
             var response=await authority.Handle(new(){Command=Command.BrowserPulse,Browser=sample},true);
             Assert.IsTrue(response.StudyViewingEnabled);
             clock.Uptime+=1000;
@@ -34,15 +34,21 @@ namespace Aict.Core.Tests;
         await Observe(browser with {Domain="www.youtube.com",Url="https://www.youtube.com/watch?v=M7lc1UVf-VE&t=6"});
         await Observe(browser,"Chrome");
         await Observe(browser,locked:true);
+        var fileTab=browser with {Url=null,Domain=null,StudyViewing=false,MaterialIdleMinutes=5};
+        await Observe(fileTab,idle:299);
+        await Observe(fileTab,idle:300);
+        await Observe(fileTab,locked:true,idle:1);
+        await Observe(fileTab,"Chrome",idle:1);
+        await Observe(fileTab,idle:1);
         Assert.ThrowsExactly<ArgumentException>(()=>new Request{Command=Command.BrowserPulse,
             Browser=browser with {Focused=false}}.Validate());
         var store=new ActivityRepository(file);
         store.AddStudyViewing(frames);
         store.AddStudyViewing(frames);
         var intervals=store.ReadStudyViewing(0);
-        Assert.HasCount(2,intervals);
-        Assert.AreEqual(2000L,intervals.Sum(row=>row.EndMs-row.StartMs));
-        Assert.AreEqual(intervals[1],store.ReadStudyViewing(intervals[0].EndMs).Single());
+        Assert.HasCount(4,intervals);
+        Assert.AreEqual(4000L,intervals.Sum(row=>row.EndMs-row.StartMs));
+        Assert.AreEqual(intervals[^1],store.ReadStudyViewing(intervals[^2].EndMs).Single());
     }
     [TestMethod]public void NonQuotaActivitySplitsMidnightAndSeparatesApplicationFromWebsite(){var start=new DateTimeOffset(2026,11,3,15,59,59,TimeSpan.Zero);var rows=ActivityAccounting.Expand(new("Asia/Shanghai",new(start,TimeSpan.FromSeconds(2),new("app-id","example.com")),"Browser.exe"));Assert.AreEqual(4,rows.Length);Assert.AreEqual(2,rows.Count(r=>r.Kind=="app"));Assert.IsTrue(rows.All(r=>r.KnownTicks==TimeSpan.TicksPerSecond));}
     [TestMethod]public void IdleLockedSleepAndMissingObservationsHaveDistinctMeaning(){var start=new DateTimeOffset(2026,11,3,6,0,0,TimeSpan.Zero);var slice=new UsageSlice(start,TimeSpan.FromSeconds(5),new("app"));Assert.AreEqual(0,ActivityAccounting.Expand(new("UTC",slice with{SessionLocked=true},"App.exe")).Length);Assert.AreEqual(0,ActivityAccounting.Expand(new("UTC",slice with{IdleAtStart=TimeSpan.FromSeconds(60)},"App.exe")).Length);var gap=ActivityAccounting.Expand(new("UTC",slice with{ObservationKnown=false},"App.exe")).Single();Assert.AreEqual(0L,gap.KnownTicks);Assert.AreEqual(TimeSpan.FromSeconds(5).Ticks,gap.UnknownTicks);}

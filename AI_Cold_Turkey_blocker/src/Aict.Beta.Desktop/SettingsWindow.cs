@@ -12,8 +12,10 @@ internal sealed class SettingsWindow:Window {
         Ui.Text(panel,"这项设置只控制界面；后台封锁、使用记录采集和观看保护会继续自动运行。");
         var status=Ui.Text(panel,"");
         if(!connection.IsService || connection.Simulated){status.Text="界面预览中不修改开机启动设置。";return;}
-        Ui.Section(panel, "设备与版本");
+        Ui.Section(panel, "学习与同步");
+        Ui.Button(panel,"学习资料…",()=>new StudyMaterialsWindow(connection.Root!){Owner=this}.ShowDialog());
         Ui.Button(panel,"跨设备同步…",()=>new DeviceSyncWindow(connection.Root!){Owner=this}.ShowDialog());
+        Ui.Section(panel, "版本");
         UpdateControls.Add(panel,this,connection.Root!);
         LoginStartup startup;string sid=WindowsIdentity.GetCurrent().User!.Value;
         try{startup=new(connection.Root!);using var store=startup.Open(sid);checkbox.IsChecked=startup.Enabled(store);}catch(Exception e){checkbox.IsEnabled=false;status.Text="无法读取自启动设置："+e.Message;return;}

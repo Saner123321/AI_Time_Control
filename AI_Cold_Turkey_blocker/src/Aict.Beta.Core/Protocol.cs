@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="study-schedule-v49";public const string Release="0.27.6";}
+public static class ComponentVersion {public const string Revision="study-materials-v50";public const string Release="0.27.6";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus,GetStudyViewing}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
@@ -21,6 +21,8 @@ public sealed record BrowserSample(string Browser,string ProfileId,string Applie
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyNavigation {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyLabelKey {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool StudyViewing {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? LocalStudyUrl {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public int MaterialIdleMinutes {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public FocusContinuation? ContinueFocus {get;init;}
 }
 public sealed record Request {
@@ -48,6 +50,9 @@ public sealed record Request {
         FocusTask?.Validate();
         if(FocusReview is {} review && (review.SessionId==Guid.Empty || review.VideoKey is null || review.VideoKey.Length is <3 or >20 || !Enum.IsDefined(review.Feedback)))throw new ArgumentException("专注反馈无效。");
         Browser?.Video?.Validate();
+        if(Browser is {LocalStudyUrl:not null} or {MaterialIdleMinutes:<0 or >60}
+            || Browser is {MaterialIdleMinutes:>0} material && (!material.Focused || material.ActiveTabId is null))
+            throw new ArgumentException("学习资料采集状态无效。");
         Browser?.ContinueFocus?.Validate();
         ManualViewing?.ContinueFocus?.Validate();
         if(Browser?.StudyNavigation is {} studyUrl && (studyUrl.Length>512 || BilibiliPlayback.StudyVideoKey(studyUrl) is null&&YouTubeReview.NavigationKey(studyUrl) is null))throw new ArgumentException("无效的视频分类网址。");
@@ -84,6 +89,7 @@ public sealed record Response(bool Ok,string Code,string Message,Status? Status=
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public StudyReviewMetadata? StudyReview {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public FocusContinuationResult? FocusContinued {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool StudyViewingEnabled {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool LocalStudyEnabled {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public ImmutableArray<StudyViewingInterval>? StudyViewing {get;init;}
 }
 public sealed record BrowserNetworkState(string Browser,bool Confirmed,bool Restricted,string Reason,long Generation,DateTimeOffset? RestrictedSinceUtc=null,DateTimeOffset? ReleasedUtc=null);

@@ -73,7 +73,7 @@ class Host:
         device = self.bridge.run_id
         response = pipe_call(device, "GetStudyViewing", studyViewingSince=self.ledger.study_viewing_cursor(device))
         if not response.get("ok"):
-            raise OSError("专注计划未提供学习视频区间")
+            raise OSError("专注计划未提供浏览器学习时段")
         return study_viewing_events(response["studyViewing"], device)
 
     def pump(self, anki, anki_root, auto_anki, token, macro, macro_pattern, interval=60):
@@ -90,7 +90,7 @@ class Host:
                 sources["MacroDroid"] = lambda: macro_events(macro.read_text(encoding="utf-8-sig").splitlines(), macro_pattern)
             if self.bridge:
                 sources["专注计划"] = lambda: aict_events(pipe_call(self.bridge.run_id, "GetActivities")["activities"])
-                sources["学习视频"] = self.study_viewing
+                sources["学习视频与资料"] = self.study_viewing
             now = time.monotonic()
             if token and (last_todoist is None or now - last_todoist >= 300):
                 sources["Todoist"] = lambda: todoist_events(token)

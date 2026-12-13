@@ -156,22 +156,37 @@ public static class DeviceSyncEncryption {
     const int NonceSize=12,TagSize=16;
     public const int MaxFrameBytes=240*1024;
     static readonly byte[] Context="AICT device sync v1"u8.ToArray();
+    static readonly byte[] StudyContext="AICT study websites v1"u8.ToArray();
     public static string FilePrefix(byte[] key)=>"aict-"+Convert.ToHexStringLower(SHA256.HashData(key))[..24]+"-";
-    public static byte[] Seal(DeviceSyncFrame frame,byte[] key) {
-        var plain=Encoding.UTF8.GetBytes(PolicyJson.Serialize(frame));
+    public static byte[] Seal(DeviceSyncFrame frame,byte[] key) => Encrypt(PolicyJson.Serialize(frame),key,Context);
+    public static byte[] SealSites(StudySites frame,byte[] key) {
+        StudyMaterials.ValidateSites(frame.Sites);
+        return Encrypt(PolicyJson.Serialize(frame),key,StudyContext);
+    }
+    static byte[] Encrypt(string json,byte[] key,byte[] context) {
+        var plain=Encoding.UTF8.GetBytes(json);
         if(plain.Length>MaxFrameBytes)throw new InvalidDataException("同步数据超过单次传输上限。");
         byte[] data=new byte[NonceSize+TagSize+plain.Length];
         RandomNumberGenerator.Fill(data.AsSpan(0,NonceSize));
         using var aes=new AesGcm(key,TagSize);
-        aes.Encrypt(data.AsSpan(0,NonceSize),plain,data.AsSpan(NonceSize+TagSize),data.AsSpan(NonceSize,TagSize),Context);
+        aes.Encrypt(data.AsSpan(0,NonceSize),plain,data.AsSpan(NonceSize+TagSize),data.AsSpan(NonceSize,TagSize),context);
         return data;
     }
-    public static DeviceSyncFrame Open(byte[] data,byte[] key) {
+    static string Decrypt(byte[] data,byte[] key,byte[] context) {
         if(data.Length is <=NonceSize+TagSize or >NonceSize+TagSize+MaxFrameBytes)throw new InvalidDataException("同步文件大小无效。");
         var plain=new byte[data.Length-NonceSize-TagSize];
         using var aes=new AesGcm(key,TagSize);
-        aes.Decrypt(data.AsSpan(0,NonceSize),data.AsSpan(NonceSize+TagSize),data.AsSpan(NonceSize,TagSize),plain,Context);
-        var frame=PolicyJson.Parse<DeviceSyncFrame>(Encoding.UTF8.GetString(plain));
+        aes.Decrypt(data.AsSpan(0,NonceSize),data.AsSpan(NonceSize+TagSize),data.AsSpan(NonceSize,TagSize),plain,context);
+        return Encoding.UTF8.GetString(plain);
+    }
+    public static StudySites OpenSites(byte[] data,byte[] key,Guid primary) {
+        var frame=PolicyJson.Parse<StudySites>(Decrypt(data,key,StudyContext));
+        if(frame.DeviceId!=primary)throw new InvalidDataException("学习网站的来源与主设备不一致。");
+        StudyMaterials.ValidateSites(frame.Sites);
+        return frame;
+    }
+    public static DeviceSyncFrame Open(byte[] data,byte[] key) {
+        var frame=PolicyJson.Parse<DeviceSyncFrame>(Decrypt(data,key,Context));
         frame.Validate();
         return frame;
     }

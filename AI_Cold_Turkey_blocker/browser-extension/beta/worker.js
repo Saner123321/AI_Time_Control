@@ -7,6 +7,7 @@ const recovery=new NetworkRecovery();let pendingSince=0,urgent=false,retryTimer=
 let port, pending=false, applied='', plan={groups:[],required:false}, profileId='', attemptedDomain=null, lastReadback=0;
 let focusStatus=null,studyCheckKey=null,studyReview=null,reviewRecords=null;
 let studyViewingEnabled=false;
+let localStudyEnabled=false;
 let continuation=null;
 function pauseFor(url,visitPlan=plan){
   const blockers=visitPlan.groups.filter(group=>denies({groups:[group]},url));
@@ -88,6 +89,7 @@ async function init(){
 }
 function connect(){
   if(port)return;
+  localStudyEnabled=false;
   try {
     const connection=chrome.runtime.connectNative('com.aict.beta');port=connection;
     connection.onMessage.addListener(response=>{
@@ -106,6 +108,7 @@ function connect(){
         studyCheckKey=response.studyCheckKey??null;
         studyReview=response.studyReview??null;
         studyViewingEnabled=response.studyViewingEnabled===true;
+        localStudyEnabled=response.localStudyEnabled===true;
         const next=response.browserPlan;
         const changed=next.fingerprint!==applied;
         if(changed || Date.now()-lastReadback>5000){
@@ -139,12 +142,17 @@ async function pulse(){
     const window=await chrome.windows.getLastFocused();
     const tabs=await chrome.tabs.query({active:true,lastFocusedWindow:true});
     const idle=await chrome.idle.queryState(60);
-    let domain=null,url=null,studyNavigation=null,liveRoom=null;
+    let domain=null,url=null,studyNavigation=null,liveRoom=null,localStudyUrl=null;
     try {
       const u=new URL(tabs[0]?.url || '');
       if(['http:','https:'].includes(u.protocol) && !u.username && !u.password && u.href.length<=8192){
         domain=u.hostname;u.hash='';url=u.href;
         if(u.origin==='https://live.bilibili.com')liveRoom=/^\/(\d{1,18})\/?$/.exec(u.pathname)?.[1];
+      }
+      else if(localStudyEnabled && window.focused && u.protocol==='file:' && !u.host &&
+              u.href.length<=8192 && tabs[0]?.status==='complete' && !tabs[0].pendingUrl){
+        u.hash='';u.search='';
+        localStudyUrl=u.href;
       }
       else if(u.href.split('#')[0]===chrome.runtime.getURL('gate.html')){
         const target=new URL(u.hash.slice(1));
@@ -190,6 +198,7 @@ async function pulse(){
       ...(livePlaying?{livePlaying:true}:{}),
       ...(studyLabelKey?{studyLabelKey}:{}),
       ...(studyViewing?{studyViewing:true}:{}),
+      ...(localStudyUrl && activeTabId!==null?{localStudyUrl}:{}),
       ...(resume?{continueFocus:resume}:{}),
       ...(studyNavigation?{studyNavigation}:{})});
     attemptedDomain=null;
