@@ -111,9 +111,11 @@ public sealed class Authority:IDisposable {
         var basis=Plans.Web(state,AgentHealthy,reward);
         var approved=StudyVideos().ToImmutableArray();
         if(FocusActive && state.Clock.Trusted){
-            basis=basis with {Groups=basis.Groups.Select(group=>group.Reasons.All(reason=>reason is BlockReason.QuotaExhausted or BlockReason.UsageGap)
+            basis=basis with {Groups=basis.Groups.Select(group=>!group.Reasons.Contains(BlockReason.ClockUntrusted)
                 && state.Policy.Groups.Any(rule=>rule.Id==group.Id && BilibiliPlayback.HasSiteScope(rule))
-                ? group with {StudyVideos=approved.IsEmpty?default:approved,AllowLabeledStudy=true,
+                ? group with {AllowLabeledStudy=true,
+                    // Only a manual Study label can override a scheduled block.
+                    StudyVideos=!approved.IsEmpty && group.Reasons.All(reason=>reason is BlockReason.QuotaExhausted or BlockReason.UsageGap) ? approved : default,
                     AllowSearchedMixed=group.Reasons.All(reason=>reason==BlockReason.QuotaExhausted)}
                 : group).ToImmutableArray()};
         }

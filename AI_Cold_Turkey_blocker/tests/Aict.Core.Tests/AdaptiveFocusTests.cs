@@ -66,13 +66,27 @@ namespace Aict.Core.Tests;
         Assert.IsTrue(exhausted.BrowserPlan!.Groups.Where(g=>Plans.Denies(g,Url(Second))).All(g=>g.AllowLabeledStudy));
         using var hard=Open(clock,SiteRule(true)).Server;
         var blocked=await Sample(hard,Url(Second),null,studyLabel:Second);
-        Assert.IsTrue(blocked.BrowserPlan!.Groups.Any(g=>Plans.Denies(g,Url(Second))&&!g.AllowLabeledStudy));
+        Assert.IsTrue(blocked.BrowserPlan!.Groups.Any(g=>Plans.Denies(g,Url(Second))&&g.AllowLabeledStudy));
         using var paused=Open(clock,SiteRule(),Paused(clock)).Server;
         var checkpoint=await Sample(paused,Url(Second),null,studyLabel:Second);
         Assert.IsTrue(checkpoint.BrowserPlan!.Groups.Any(g=>g.ContinuePauseUntilUtc is not null&&g.AllowLabeledStudy));
         var stale=await server.Handle(new(){Command=Command.BrowserPulse,
             Browser=new("Edge",Profile,"",true,false,"www.bilibili.com"){Url=Url(Second),ActiveTabId=1,StudyLabelKey=First}},true);
         Assert.AreEqual("REJECTED",stale.Code);
+    }
+
+    [TestMethod] public async Task WeeklyBlockAllowsOnlyManuallyLabeledStudyFromFavorites(){
+        var clock=new Clock();
+        using var server=Open(clock,SiteRule() with {DailyQuota=null,Windows=[new(Weekdays.Wednesday,11*60,13*60)]}).Server;
+        var sample=await Sample(server,Url(Second)+"?spm_id_from=333.1387.favlist.content.click",null,studyLabel:Second);
+        var plan=sample.BrowserPlan!;
+        var matches=plan.Groups.Where(g=>g.Reasons.Contains(BlockReason.WeeklySchedule)&&Plans.Denies(g,Url(Second))).ToArray();
+        Assert.IsTrue(plan.UseStudyLabels&&matches.Length>0);
+        foreach(var group in matches){
+            Assert.IsTrue(group.AllowLabeledStudy);
+            Assert.IsFalse(group.AllowSearchedMixed);
+            Assert.IsTrue(group.StudyVideos.IsDefaultOrEmpty);
+        }
     }
 
     [TestMethod] public async Task YouTubeReviewWorksWithoutBilibiliAndPreservesExistingBlocks(){

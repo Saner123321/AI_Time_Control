@@ -156,6 +156,11 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     await pulse();
     assert.equal(messages.at(-1).studyViewing,undefined);
     assert.equal(playbackChecks,1,'a Mixed classification never requests reward playback proof');
+    const favoriteStudy='https://www.bilibili.com/video/'+manualKey+'?spm_id_from=333.1387.favlist.content.click';
+    await listener({ok:true,browserPlan:{...labeledPlan,fingerprint:'manual-study-schedule',groups:[labeledQuota,{...bili,allowLabeledStudy:true,reasons:['WeeklySchedule']}]}});
+    assert.equal((await gate(favoriteStudy)).blocked,false);
+    assert.equal((await gate(favoriteStudy)).studyApproved,true);
+    assert.equal((await gate(study)).blocked,true,'Mixed does not override a scheduled block');
     activeUrl=manualStudy;
     await listener({ok:true,browserPlan:{...labeledPlan,fingerprint:'manual-study-hard',
       groups:[labeledQuota,{...bili,reasons:['WeeklySchedule']}] }});
