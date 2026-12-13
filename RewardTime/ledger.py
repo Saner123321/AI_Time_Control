@@ -420,8 +420,8 @@ class Ledger:
             raise Refusal("此设备已有正在生效的兑换")
         credits = db.execute("SELECT id,remaining FROM credit WHERE remaining>0 ORDER BY expires,id").fetchall()
         balance = sum(row["remaining"] for row in credits)
-        if minutes != 10 and balance <= 60:
-            raise Refusal("余额超过 60 分钟后可在 Windows 自选时长")
+        if minutes != 10 and balance < 60:
+            raise Refusal("可用余额满 60 分钟后可在 Windows 自选时长或全部兑换")
         if minutes > balance:
             raise Refusal("奖励余额不足")
         identifier = uuid.uuid4().hex

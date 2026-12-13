@@ -201,17 +201,25 @@ internal static class AppearanceSelfTest
                     reward.rules.ItemsSource = new[] { new RuleGroup { Id = Guid.NewGuid(), Name = "休闲时间" } };
                     reward.rules.SelectedIndex = 0;
                     reward.PresentAccount(sample.RootElement);
-                    Require(reward.redeem.IsEnabled && !reward.minutes.IsReadOnly && reward.audit.Items.Count == 4
+                    Require(reward.redeem.IsEnabled && reward.redeemAll.IsEnabled && !reward.minutes.IsReadOnly && reward.audit.Items.Count == 4
                         && reward.FocusValue.Text == "73 分 0 秒" && reward.RegularProgress.Value == 35, "奖励摘要或兑换显示异常");
                     var theme = appearance.Current;
                     appearance.Preview(theme with { Theme = ColorMode.Light }, appearance.Image);
                     await Render(reward, Path.Combine(output, "rewards-light.png"));
                     appearance.Preview(theme, appearance.Image);
+                    using var exact = JsonDocument.Parse(sample.RootElement.GetRawText().Replace("\"balance\":85", "\"balance\":60"));
+                    reward.PresentAccount(exact.RootElement);
+                    Require(reward.redeemAll.IsEnabled && !reward.minutes.IsReadOnly, "余额满 60 分钟时未开放自选和全部兑换");
+                    reward.minutes.Text = "48";
+                    using var below = JsonDocument.Parse(sample.RootElement.GetRawText().Replace("\"balance\":85", "\"balance\":59"));
+                    reward.PresentAccount(below.RootElement);
+                    Require(reward.redeem.IsEnabled && !reward.redeemAll.IsEnabled && reward.minutes.IsReadOnly
+                        && reward.minutes.Text == "10", "余额不足 60 分钟时未恢复固定兑换");
                     using var waiting = JsonDocument.Parse("""
                         {"balance":null,"windows":{"supported":false,"group_id":null},"sync":{},"tasks":[],"audit":[]}
                         """);
                     reward.PresentAccount(waiting.RootElement);
-                    Require(!reward.redeem.IsEnabled && reward.minutes.IsReadOnly && reward.BalanceValue.Text == "—"
+                    Require(!reward.redeem.IsEnabled && !reward.redeemAll.IsEnabled && reward.minutes.IsReadOnly && reward.BalanceValue.Text == "—"
                         && reward.RegularProgress.Visibility == Visibility.Collapsed, "等待同步时显示了过期奖励");
                     reward.Width = reward.MinWidth;
                     reward.Height = reward.MinHeight;

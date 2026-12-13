@@ -110,15 +110,32 @@ class RewardTests(unittest.TestCase):
         self.assertEqual(self.ledger.snapshot()["balance"], 15)
         self.assertEqual(sum(row["minutes"] for row in self.ledger.snapshot()["audit"] if row["kind"] == "expired"), 5)
 
-    def test_spending_custom_strict_boundary(self):
+    def test_spending_custom_at_sixty_and_fixed_below(self):
         self.ledger.ingest([self.log("day1", 240), self.log("day2", 240, day=1)])
         self.assertEqual(self.ledger.snapshot()["balance"], 140)
         self.ledger.redeem("windows", "custom", 80)
         self.now += 80 * MINUTE
-        with self.assertRaises(Refusal): self.ledger.redeem("windows", "minimum-balance", 5)
+        self.assertEqual(self.ledger.snapshot()["balance"], 60)
         with self.assertRaises(Refusal): self.ledger.redeem("curbox", "android-custom", 15)
+        self.ledger.redeem("windows", "custom-at-sixty", 1)
+        self.now += MINUTE
+        self.assertEqual(self.ledger.snapshot()["balance"], 59)
+        with self.assertRaises(Refusal): self.ledger.redeem("windows", "minimum-balance", 5)
         self.ledger.redeem("windows", "fixed", 10)
-        self.assertEqual(self.ledger.snapshot()["balance"], 50)
+        self.assertEqual(self.ledger.snapshot()["balance"], 49)
+
+    def test_redeem_entire_sixty_minute_windows_quota_once(self):
+        self.ledger.ingest([self.log("today", 240)])
+        self.ledger.redeem("curbox", "fixed", 10)
+        self.assertEqual(self.ledger.snapshot()["balance"], 60)
+        quota = QuotaRedemption("b" * 64, 15 * TICKS_PER_MINUTE, self.now + 6 * 60 * MINUTE, None)
+        def redeem(amount):
+            return self.ledger.redeem("windows_quota", "all", amount, "desktop", quota)
+        with self.assertRaises(Refusal): redeem(61)
+        receipt = redeem(60)
+        self.assertEqual(receipt["minutes"], 60)
+        self.assertEqual(redeem(60)["id"], receipt["id"])
+        self.assertEqual(self.ledger.snapshot()["balance"], 0)
 
     def test_daily_difficulty_and_bonus_follow_yesterdays_progress(self):
         yesterday = day_start(self.now)

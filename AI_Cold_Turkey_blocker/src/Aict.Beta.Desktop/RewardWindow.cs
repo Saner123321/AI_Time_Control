@@ -18,6 +18,7 @@ internal sealed partial class RewardWindow : Window
     readonly ComboBox tasks = new() { DisplayMemberPath = nameof(RewardTask.Label), MinWidth = 210 };
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(5) };
     RuleGroup[] options = [];
+    int? availableMinutes;
     bool busy;
 
     sealed record RewardTask(string Label, string? Event);
@@ -29,7 +30,9 @@ internal sealed partial class RewardWindow : Window
         InitializeComponent();
         Ui.Frame(this);
         bind.Click += async (_, _) => await Run(Bind);
-        redeem.Click += async (_, _) => await Run(Redeem);
+        redeem.Click += async (_, _) => await Run(() => Redeem(ReadMinutes(minutes)));
+        redeemAll.Click += async (_, _) => await Run(() => Redeem(availableMinutes
+            ?? throw new InvalidOperationException("请刷新可用余额。"), all: true));
         refresh.Click += async (_, _) => await Run(Refresh);
         Ui.Section(other, "导入专注记录");
         var pattern = new TextBox { ToolTip = "自定义日志表达式，留空使用标准 JSONL", MinWidth = 320 };
@@ -147,7 +150,9 @@ internal sealed partial class RewardWindow : Window
             : ready ? $"{group ?? "已绑定规则"}的额度已用完，可以兑换。" : $"{group ?? "已绑定规则"}当前没有可兑换的额度封锁。";
         bind.IsEnabled = supported && mode != "unavailable" && options.Length != 0 && !pending && remaining == 0;
         redeem.IsEnabled = ready && !pending && balance is >= 10;
-        minutes.IsReadOnly = balance is null or <= 60;
+        availableMinutes = balance;
+        minutes.IsReadOnly = balance is null or < 60;
+        redeemAll.IsEnabled = redeem.IsEnabled && !minutes.IsReadOnly;
         if (minutes.IsReadOnly) minutes.Text = "10";
         audit.ItemsSource = state.GetProperty("audit").EnumerateArray().Select(FormatAudit).ToArray();
         string? selected = (tasks.SelectedItem as RewardTask)?.Event;
@@ -207,10 +212,11 @@ internal sealed partial class RewardWindow : Window
         await Refresh();
     }
 
-    async Task Redeem()
+    async Task Redeem(int amount, bool all = false)
     {
-        int amount = ReadMinutes(minutes);
-        if (MessageBox.Show(this, $"为当前额度时段增加 {amount} 分钟？按原规则记录的使用时间扣除，剩余额度随本时段结束重置。", "兑换奖励", MessageBoxButton.OKCancel)
+        if (amount > availableMinutes) throw new ArgumentException("奖励余额不足。");
+        string question = all ? $"将全部 {amount} 分钟奖励换入当前额度时段？" : $"为当前额度时段增加 {amount} 分钟？";
+        if (MessageBox.Show(this, question + "按原规则记录的使用时间扣除，剩余额度随本时段结束重置。", "兑换奖励", MessageBoxButton.OKCancel)
             != MessageBoxResult.OK) return;
         var result = await client.Call("windows.redeem", new { request = Guid.NewGuid().ToString("N"), minutes = amount });
         message.Text = result.TryGetProperty("pending", out var queued) && queued.GetBoolean()
