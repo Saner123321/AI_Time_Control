@@ -3,6 +3,7 @@ import {blockingReasons} from './reasons.js';
 import {NetworkRecovery} from './network-recovery.js';
 import {navigationRules,FAST_ALLOW_ID} from './navigation.js';
 import {labels,reviewReport} from './review-models.js';
+import {suggestion,fetchPublicVideo,readRepair,supplement} from './review-metadata.js';
 const recovery=new NetworkRecovery();let pendingSince=0,urgent=false,retryTimer=null,retryUntil=0;
 let port, pending=false, applied='', plan={groups:[],required:false}, profileId='', attemptedDomain=null, lastReadback=0;
 let focusStatus=null,studyCheckKey=null,studyReview=null,reviewRecords=null;
@@ -20,6 +21,46 @@ function finishContinuation(accepted){
 }
 const reviewTabs=new Map();
 const reviewStorageKey='aictVideoReviews';
+const hints=new Map(),lookups=new Map();
+function remember(info){
+  if(!info)return;
+  hints.set(info.key,{info,until:Date.now()+60000});
+  if(hints.size>100)hints.delete(hints.keys().next().value);
+}
+function hint(key){
+  const item=hints.get(key);
+  return item?.until>Date.now()?item.info:null;
+}
+function fillMissing(updates){
+  return serial(async()=>{
+    const current=await recordedReviews();
+    const next=supplement(current,updates);
+    if(next===current)return;
+    await chrome.storage.local.set({[reviewStorageKey]:next});
+    reviewRecords=next;
+  });
+}
+async function restoreTitles(){
+  if(!reviewRecords.some(row=>!row.metadata?.title && !isYouTube(row.key)))return;
+  const file=await fetch(chrome.runtime.getURL('review-recovery.bin'));
+  if(file.ok)await fillMissing(await readRepair(profileId,new Uint8Array(await file.arrayBuffer())));
+}
+// Never hold the policy/feedback queue while waiting for the network.
+function scheduleLookup(key){
+  if(isYouTube(key)||lookups.has(key)||lookups.size>=12)return;
+  lookups.set(key,true);
+  setTimeout(async()=>{
+    try{
+      const cached=hint(key);
+      if(cached && cached.source!=='link')return;
+      const info=await fetchPublicVideo(key);
+      if(info && (!hint(key)||hint(key).source==='link')){
+        remember(info);
+        await fillMissing({[key]:info});
+      }
+    }catch{}finally{setTimeout(()=>lookups.delete(key),30000);}
+  },450);
+}
 const videoKey=url=>studyKey(url)??youtubeVideoKey(url);
 const isYouTube=key=>key?.startsWith('yt:')===true;
 const reviewEnabled=(key,current=plan)=>!!key&&(isYouTube(key)?current.reviewYouTube:current.reviewBilibili);
@@ -86,6 +127,7 @@ async function reconcileGrants(next){
 async function init(){
   const saved=await chrome.storage.local.get('profileId');profileId=saved.profileId || crypto.randomUUID().replaceAll('-','');
   await chrome.storage.local.set({profileId});await recordedReviews();connect();
+  void restoreTitles().catch(()=>{});
 }
 function connect(){
   if(port)return;
@@ -107,6 +149,12 @@ function connect(){
         focusStatus=response.focus??null;
         studyCheckKey=response.studyCheckKey??null;
         studyReview=response.studyReview??null;
+        if(studyReview?.title && !isYouTube(studyReview.key)){
+          remember(studyReview);
+          if(reviewRecords?.some(row=>row.key===studyReview.key &&
+              (!row.metadata?.title||row.metadata.source==='link')))
+            void fillMissing({[studyReview.key]:studyReview}).catch(()=>{});
+        }
         studyViewingEnabled=response.studyViewingEnabled===true;
         localStudyEnabled=response.localStudyEnabled===true;
         const next=response.browserPlan;
@@ -251,6 +299,13 @@ function focusReturn(url){
   return {};
 }
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
+  if(message?.type==='aict-card-title'){
+    if(sender.id===chrome.runtime.id && sender.frameId===0 && plan.reviewBilibili &&
+        /^https:\/\/(?:[a-z0-9-]+\.)*bilibili\.com\//i.test(sender.url??'') &&
+        typeof message.key==='string' && !hint(message.key))
+      remember(suggestion(message.key,message.title));
+    return false;
+  }
   if(message?.type==='aict-continue-focus'){
     const prefix=chrome.runtime.getURL('gate.html')+'#';
     const address=sender.url??'';
@@ -276,7 +331,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       if(shown?.key!==key || !shown.report)return {saved:false};
       const records=await recordedReviews();
       if(records.some(row=>row.key===key))return {saved:true};
-      const entry={key,atUtc:new Date().toISOString(),label:message.label,metadata:shown.metadata,
+      const entry={key,atUtc:new Date().toISOString(),label:message.label,metadata:hint(key)??shown.metadata,
         predictions:shown.report.predictions,task:isYouTube(key)?null:focusStatus?.task||null};
       const sameSite=row=>isYouTube(row.key)===isYouTube(key);
       const next=[...records.filter(row=>!sameSite(row)),...[...records.filter(sameSite),entry].slice(-500)];
@@ -293,11 +348,12 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     const target=u.href;u.hash='';
     if(!port||!applied)return {known:false};
     const video=videoKey(u.href);
-    const metadata=studyReview?.key===video?studyReview:null;
+    const metadata=studyReview?.key===video && studyReview.title?studyReview:hint(video);
     const records=reviewEnabled(video)?await recordedReviews():[];
     const recordIndex=records.findIndex(row=>row.key===video);
     const previous=records[recordIndex];
-    if(metadata?.title && previous && previous.metadata?.title!==metadata.title){
+    if(metadata?.title && previous && metadata.source!=='link' &&
+       (previous.metadata?.title!==metadata.title || previous.metadata?.source==='link')){
       const next=records.slice();
       next[recordIndex]={...previous,metadata};
       try{
@@ -313,14 +369,19 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
           shown={key:video,started:Date.now()};
           reviewTabs.set(sender.tab.id,shown);
         }
-        if(!shown.report || (!shown.metadata?.title && metadata?.title)){
-          if(!metadata&&Date.now()-shown.started<4000)return {known:true,reviewPending:true,...title};
+        if(!shown.report){
+          requestPulse();
+          if(!metadata || metadata.source==='link')scheduleLookup(video);
+        }
+        if(!shown.report || (metadata?.title && (!shown.metadata?.title || shown.metadata.source && !metadata.source ||
+            shown.metadata.source==='link' && metadata.source!=='link'))){
           shown.metadata=metadata;
           const sameSite=row=>isYouTube(row.key)===isYouTube(video);
           shown.report=reviewReport(metadata,records.filter(sameSite),
             isYouTube(video)?records.filter(row=>!sameSite(row)):[]);
         }
-        return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},...title};
+        return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},
+          updating:Date.now()-shown.started<5500 && (!shown.metadata?.title || shown.metadata.source==='link'),...title};
       }
     }
     const visitPlan=planForVisit(u.href,plan);

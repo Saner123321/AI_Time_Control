@@ -3,6 +3,24 @@
   const identity = url => /^\/(?:video\/(BV[A-Za-z0-9]{10}|av\d{1,18})|bangumi\/play\/((?:ep|ss)\d{1,18}))\/?$/.exec(url.pathname)?.slice(1).find(Boolean);
   const metadata = selector => document.querySelector(selector)?.content?.trim() ?? '';
   const text = (value, limit) => (value  ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, limit);
+  // Only read the card actually clicked, never enumerate recommendations.
+  function clickedCard(event){
+    if(!event.isTrusted || event.button>1 || !/(^|\.)bilibili\.com$/i.test(location.hostname))return;
+    const anchor=event.target?.closest?.('a[href]');
+    if(!anchor)return;
+    let url;
+    try{url=new URL(anchor.href);}catch{return;}
+    if(!/^https:\/\/(?:(?:www|m)\.)?bilibili\.com$/.test(url.origin))return;
+    const key=/^\/video\/(BV[A-Za-z0-9]{10})\/?$/.exec(url.pathname)?.[1];
+    if(!key)return;
+    const card=anchor.closest('.bili-video-card,.video-page-card-small,.video-card,.video-item');
+    const heading=card?.querySelector('.bili-video-card__info--tit,.title,h3');
+    const title=text(heading?.title || heading?.textContent || anchor.title ||
+      anchor.querySelector('img[alt]')?.alt || anchor.innerText,250);
+    if(title.length>=3)chrome.runtime.sendMessage({type:'aict-card-title',key,title}).catch(()=>{});
+  }
+  addEventListener('click',clickedCard,true);
+  addEventListener('auxclick',clickedCard,true);
   const visible = node => {
     const box = node.getBoundingClientRect();
     return box.width >= 180 && box.height >= 100 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;

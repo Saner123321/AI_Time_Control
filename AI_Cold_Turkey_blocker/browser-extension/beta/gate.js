@@ -2,7 +2,7 @@
 import {renderReasons} from './reasons.js';
 const QUICK_RELEASE_MS=5000;
 let checking=false,blockedSince=null,continuing=false,pauseUntilUtc=null;
-let reviewKey,reviewTitle;
+let reviewKey,reviewTitle,reviewSource,updateTimer;
 let slow=setTimeout(()=>{document.documentElement.dataset.state='waiting';},180);
 function show(state){clearTimeout(slow);document.documentElement.dataset.state=state;}
 const choices={Study:'学习',Entertainment:'娱乐',Mixed:'都有',Unknown:'说不准'};
@@ -16,8 +16,10 @@ function renderReview(key,review){
   const section=document.getElementById('video-review');
   section.hidden=false;
   const title=review.metadata?.title;
-  if(reviewKey===key && reviewTitle===title)return;
-  reviewKey=key;
+  const source=review.metadata?.source;
+  if(reviewKey===key && reviewTitle===title && reviewSource===source)return;
+  const sameVideo=reviewKey===key;
+  reviewKey=key;reviewSource=source;
   reviewTitle=title;
   const scores=document.getElementById('review-scores');
   scores.replaceChildren();
@@ -41,6 +43,7 @@ function renderReview(key,review){
   const extra=hints?.decided ? '倾向建议历史一致 '+hints.correct+'/'+hints.decided+'。' : '';
   document.getElementById('review-note').textContent=(review.reason?review.reason+'。':'')+
     '本机模型只统计新版明确判断的历史一致率。'+extra+'最终按你的选择处理。';
+  if(sameVideo)return; // Keep the buttons stable while the title arrives.
   const buttons=document.getElementById('review-choices'),notice=document.getElementById('review-notice');
   buttons.replaceChildren();notice.textContent='';
   for(const [label,name] of Object.entries(choices)){
@@ -78,7 +81,9 @@ async function check(){if(checking)return;checking=true;try{
     document.getElementById('retry').hidden=true;
     renderReasons(document.getElementById('reasons'),[]);
     document.getElementById('heading').textContent='这条视频属于哪一类？';
-    document.getElementById('state').textContent='看完预测，顺手选一次，再按现有规则进入。';
+    document.getElementById('state').textContent=s.updating?'可以直接选择，视频资料正在后台补齐。':'选择后按现有规则进入。';
+    clearTimeout(updateTimer);
+    if(s.updating)updateTimer=setTimeout(()=>{if(location.hash===requested && !review.hidden)void check();},250);
     renderReview(s.key,s.review);show('review');return;
   }
   if(s?.reviewPending){

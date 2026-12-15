@@ -216,7 +216,7 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     await listener({ok:true,browserPlan:ytPlan});
     await pulse();
     assert.equal(messages.at(-1).studyNavigation,'https://www.youtube.com/watch?v=M7lc1UVf-VE');
-    assert.equal((await gate(youtube)).reviewPending,true);
+    assert.equal((await gate(youtube)).reviewRequired,true);
     await listener({ok:true,browserPlan:ytPlan,studyReview:{key:youtubeKey,title:'Excel tutorial',baseline:'Study'}});
     const youtubeReview=await gate(youtube);
     assert.equal(youtubeReview.reviewRequired,true);
@@ -229,6 +229,25 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.equal((await gate(youtube)).blocked,true,'categorizing a YouTube video cannot bypass quota');
     await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'youtube-allowed',groups:[]}});
     assert.equal((await gate('https://youtu.be/M7lc1UVf-VE')).blocked,false);
+    const lateKey='BV1234567890',lateUrl='https://www.bilibili.com/video/'+lateKey;
+    const latePlan={fingerprint:'late-title',reviewBilibili:true,groups:[]};
+    await listener({ok:true,browserPlan:latePlan});
+    const immediate=await gate(lateUrl);
+    assert.equal(immediate.reviewRequired,true);
+    assert.equal(immediate.updating,true);
+    const savedEarly=await new Promise(resolve=>statusListener({type:'aict-video-label',key:lateKey,label:'Entertainment'},
+      {...sender,url:'chrome-extension://test/gate.html#'+lateUrl},resolve));
+    assert.ok(savedEarly.saved);
+    await listener({ok:true,browserPlan:latePlan,studyReview:{key:lateKey,title:'延迟返回',tags:['示例']}});
+    await gate(lateUrl);
+    const recovered=savedRecords.find(row=>row.key===lateKey);
+    assert.equal(recovered.metadata.title,'延迟返回');
+    assert.equal(recovered.label,'Entertainment');
+    assert.deepEqual(recovered.predictions,immediate.review.predictions);
+    const cardKey='BV0987654321';
+    statusListener({type:'aict-card-title',key:cardKey,title:'点击时的标题'},
+      {...sender,url:'https://search.bilibili.com/all'},()=>{});
+    assert.equal((await gate(lateUrl.replace(lateKey,cardKey))).videoTitle,'点击时的标题');
     supported=regex=>!regex.includes('youtube')&&!regex.includes('youtu');
     await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'optional-review-regex',groups:[{mode:'BlockSelected',domains:['example.com'],exceptions:[]}]}});
     await pulse();
