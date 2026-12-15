@@ -17,11 +17,11 @@ test('similar examples grow in coverage and accuracy is calculated only from pre
   assert.equal(reviewReport(target,[]).predictions.similar,'Unknown');
   const first=reviewReport(target,samples);
   assert.equal(first.predictions.similar,'Study');
-  assert.deepEqual(first.metrics.similar,{correct:0,decided:0,total:4});
+  assert.deepEqual(first.metrics.similar,{correct:0,decided:0,total:0});
   assert.deepEqual(first.metrics.rules,{correct:2,decided:3,total:4});
   const next=reviewReport(target,[...samples,item('Study',target.title,first.predictions)]);
-  assert.deepEqual(next.metrics.similar,{correct:1,decided:1,total:5});
-  assert.equal(reviewReport({title:'世界地理考点'},samples).predictions.similar,'Unknown');
+  assert.deepEqual(next.metrics.similar,{correct:1,decided:1,total:1});
+  assert.equal(reviewReport({title:'世界地理考点'},samples).predictions.similar,'Study');
   assert.equal(reviewReport({titles:[target.title]},samples).predictions.similar,'Unknown');
   const oldExamples=samples.map(row=>({...row,metadata:{titles:[row.metadata.title]}}));
   assert.equal(reviewReport(target,oldExamples).predictions.similar,'Unknown');
@@ -61,4 +61,25 @@ test('classification gate applies to video playback even with no quota block, an
   assert.equal(re.test('https://www.bilibili.com.example/video/BV12o8nzfEHF'),false);
   assert.deepEqual(rules[0].condition.resourceTypes,['main_frame']);
   assert.ok(rules[0].priority>1000);
+});
+
+test('v2 separates weak suggestions and unavailable evidence, with no self training',()=>{
+  const row=(key,label)=>({key,label,metadata:{title:'松林坡道',key}});
+  const records=[row('a','Mixed'),row('b','Mixed'),row('c','Mixed'),row('d','Mixed')];
+  assert.equal(reviewReport({title:'松林坡道'},records).predictions.similar,'Mixed');
+  const transferred=reviewReport({title:'松林坡道'},[],records);
+  assert.equal(transferred.predictions.similar,'Mixed');
+  assert.equal(transferred.predictions.tentative,true);
+  assert.equal(transferred.metrics.similar.total,0);
+  assert.equal(reviewReport({title:'松林坡道',key:'a'},records).predictions.similar,'Unknown');
+  assert.equal(reviewReport({title:'外围星云'},records).predictions.similar,'Unknown');
+  assert.equal(reviewReport(null,records).predictions.similar,'Unknown');
+  assert.equal(reviewReport({titles:['第一集'],tags:['真题讲解']},[]).predictions.similar,'Study');
+  assert.equal(reviewReport({title:'搞笑游戏实况'},[]).predictions.similar,'Entertainment');
+  assert.equal(reviewReport({title:'游戏编程教程'},[]).predictions.similar,'Mixed');
+  const hint={version:2,similar:'Mixed',tentative:true};
+  const history=[{label:'Mixed',predictions:hint},{label:'Unknown',predictions:hint}];
+  const {metrics}=reviewReport(null,history);
+  assert.deepEqual(metrics.tentative,{correct:1,decided:1});
+  assert.deepEqual(metrics.similar,{correct:0,decided:0,total:1});
 });

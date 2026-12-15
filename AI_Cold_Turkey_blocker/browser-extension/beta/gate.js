@@ -21,18 +21,26 @@ function renderReview(key,review){
   reviewTitle=title;
   const scores=document.getElementById('review-scores');
   scores.replaceChildren();
-  for(const [model,name] of [['rules','现有规则'],['similar','相似案例模型']]){
+  for(const [model,name] of [['rules','现有规则'],['similar','本机模型 v2']]){
     const row=document.createElement('tr');
     const score=review.metrics[model];
     const result=score.decided
       ? Math.round(score.correct*100/score.decided)+'%（'+score.correct+'/'+score.decided+'）'
       : '暂无可比较预测';
-    for(const value of [name,choices[review.predictions[model]]??choices.Unknown,
+    const label=review.predictions[model];
+    let prediction=choices[label]??choices.Unknown;
+    if(model==='rules' && label==='Unknown')prediction='未命中';
+    if(model==='similar' && review.predictions.tentative)prediction='倾向'+prediction;
+    for(const value of [name,prediction,
       result+' · 已判断 '+score.decided+'/'+score.total]){
       const cell=document.createElement('td');cell.textContent=value;row.append(cell);
     }
     scores.append(row);
   }
+  const hints=review.metrics.tentative;
+  const extra=hints?.decided ? '倾向建议历史一致 '+hints.correct+'/'+hints.decided+'。' : '';
+  document.getElementById('review-note').textContent=(review.reason?review.reason+'。':'')+
+    '本机模型只统计新版明确判断的历史一致率。'+extra+'最终按你的选择处理。';
   const buttons=document.getElementById('review-choices'),notice=document.getElementById('review-notice');
   buttons.replaceChildren();notice.textContent='';
   for(const [label,name] of Object.entries(choices)){

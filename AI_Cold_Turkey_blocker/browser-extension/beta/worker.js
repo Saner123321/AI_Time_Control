@@ -316,7 +316,9 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
         if(!shown.report || (!shown.metadata?.title && metadata?.title)){
           if(!metadata&&Date.now()-shown.started<4000)return {known:true,reviewPending:true,...title};
           shown.metadata=metadata;
-          shown.report=reviewReport(metadata,records.filter(row=>isYouTube(row.key)===isYouTube(video)));
+          const sameSite=row=>isYouTube(row.key)===isYouTube(video);
+          shown.report=reviewReport(metadata,records.filter(sameSite),
+            isYouTube(video)?records.filter(row=>!sameSite(row)):[]);
         }
         return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},...title};
       }
