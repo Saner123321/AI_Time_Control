@@ -23,12 +23,15 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
                 <HeaderedContentControl Header="奖励时间" Style="{StaticResource PageBanner}">
-                    <Button x:Name="refresh" Margin="0" AutomationProperties.Name="刷新">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE72C;" Style="{StaticResource Symbol}" Margin="0,0,8,0"/>
-                            <TextBlock Text="刷新"/>
-                        </StackPanel>
-                    </Button>
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="pairPhone" Content="手机配对…" Margin="0,0,8,0" Visibility="Collapsed"/>
+                        <Button x:Name="refresh" Margin="0" AutomationProperties.Name="刷新">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE72C;" Style="{StaticResource Symbol}" Margin="0,0,8,0"/>
+                                <TextBlock Text="刷新"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </HeaderedContentControl>
                 <Border Style="{StaticResource PanelBody}" Padding="18,13">
                     <StackPanel>

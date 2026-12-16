@@ -140,6 +140,8 @@ class Host:
     def desktop(self, command, data):
         if command == "account":
             return self.account()
+        if command == "mobile.pair" and self.device_rewards:
+            return {"code": self.device_rewards.mobile_pairing_code()}
         if command == "windows.prepare" and self.bridge:
             device = self.device_rewards
             if device:

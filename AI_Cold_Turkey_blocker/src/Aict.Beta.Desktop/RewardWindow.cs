@@ -34,6 +34,7 @@ internal sealed partial class RewardWindow : Window
         redeemAll.Click += async (_, _) => await Run(() => Redeem(availableMinutes
             ?? throw new InvalidOperationException("请刷新可用余额。"), all: true));
         refresh.Click += async (_, _) => await Run(Refresh);
+        pairPhone.Click += async (_, _) => await Run(PairPhone);
         Ui.Section(other, "导入专注记录");
         var pattern = new TextBox { ToolTip = "自定义日志表达式，留空使用标准 JSONL", MinWidth = 320 };
         Ui.Text(other, "MacroDroid 日志表达式（标准 JSONL 留空）");
@@ -135,6 +136,7 @@ internal sealed partial class RewardWindow : Window
         bool ready = windows.TryGetProperty("ends", out var ends) && ends.ValueKind == JsonValueKind.Number
             && windows.GetProperty("eligible").GetBoolean();
         string? mode = windows.TryGetProperty("mode", out var syncMode) ? syncMode.GetString() : null;
+        pairPhone.Visibility = mode == "primary" ? Visibility.Visible : Visibility.Collapsed;
         bool remoteReady = windows.TryGetProperty("remote_ready", out var remote) && remote.GetBoolean();
         if (windows.TryGetProperty("remote_message", out var remoteMessage) && remoteMessage.GetString() is { } receiptMessage)
             sync.Text += $"\n平板兑换 · {receiptMessage}";
@@ -166,6 +168,15 @@ internal sealed partial class RewardWindow : Window
         }).ToArray();
         tasks.ItemsSource = choices;
         if (selected is not null) tasks.SelectedItem = choices.FirstOrDefault(choice => choice.Event == selected);
+    }
+
+    async Task PairPhone()
+    {
+        var result = await client.Call("mobile.pair");
+        var picker = new SaveFileDialog { Filter = "奖励时间手机配对文件|*.aictpair", FileName = "奖励时间手机配对" };
+        if (picker.ShowDialog(this) != true) return;
+        await File.WriteAllTextAsync(picker.FileName, result.GetProperty("code").GetString() ?? "");
+        message.Text = "在手机的奖励时间中导入配对文件。文件含配对密钥，请通过私下方式传输。";
     }
 
     void ShowDailyRule(JsonElement state)

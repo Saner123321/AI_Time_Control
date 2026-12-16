@@ -18,8 +18,9 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from adapters import anki_card_events, anki_events, current_anki_events, macro_events, todoist_events, aict_events
 from adapters import study_viewing_events
 from anki_foreground import ForegroundMeter, HOME_GRACE, Sample, SOURCE
-from device_rewards import DeviceRewards, POLICY_CONTEXT, pack_bytes, read_pairing, reward_path
-from ledger import DAY, MINUTE, TICKS_PER_MINUTE, Event, Ledger, QuotaRedemption, Refusal, day_start, iso_ms
+from device_rewards import (DeviceRewards, MOBILE_ACCOUNT_CONTEXT, MOBILE_REQUEST_CONTEXT, POLICY_CONTEXT,
+                            pack_bytes, read_bytes, read_pairing, reward_path)
+from ledger import DAY, MINUTE, TICKS_PER_MINUTE, Event, Ledger, QuotaRedemption, Refusal, day_start, iso_ms, now_ms
 from server import Host, ThreadingHTTPServer, handler
 from windows_bridge import WindowsBridge
 
@@ -330,6 +331,68 @@ class RewardTests(unittest.TestCase):
         primary.read_settings()
         self.assertEqual(primary_host.account()["balance"], snapshot["balance"])
         self.assertTrue(primary.authoritative)
+
+    def test_mobile_uses_primary_wallet_and_replays_receipt_after_restart(self):
+        self.now = day_start(now_ms()) + 16 * 60 * MINUTE
+        primary, tablet = self.paired_devices()
+        self.ledger.ingest([self.log("focus", 25)])
+        pairing = primary.pairing
+        device = uuid.uuid4().hex
+        with patch.dict("os.environ", {"OneDriveConsumer": str(self.path)}):
+            code = Host(self.ledger, device_rewards=primary).desktop("mobile.pair", {})["code"]
+            export = json.loads(base64.urlsafe_b64decode(code + "=" * (-len(code) % 4)))
+            self.assertEqual(export["folder"], ["paired"])
+            self.assertEqual(export["primary"], primary.device_id)
+            self.assertEqual(base64.b64decode(export["key"]), pairing.mobile_key)
+            self.assertNotEqual(pairing.mobile_key, pairing.key)
+            with self.assertRaises(Refusal):
+                tablet.mobile_pairing_code()
+        account_path = pairing.folder / f"{pairing.prefix}mobile-account-{primary.device_id}.bin"
+        order_path = pairing.folder / f"{pairing.prefix}mobile-request-{device}.bin"
+        order = {"version": 1, "device": device, "primary": primary.device_id, "id": uuid.uuid4().hex,
+                 "created": self.now, "used": ""}
+
+        def send(order, key=pairing.mobile_key):
+            order_path.write_bytes(pack_bytes(json.dumps(order).encode(), key, MOBILE_REQUEST_CONTEXT))
+
+        def read_mobile():
+            return json.loads(read_bytes(account_path, pairing.mobile_key, MOBILE_ACCOUNT_CONTEXT, 65_536))
+
+        send(order, pairing.key)
+        primary.cycle()
+        self.assertEqual(read_mobile()["account"]["balance"], 15)
+        self.assertEqual(read_mobile()["results"], {})
+        send({**order, "primary": tablet.device_id})
+        primary.cycle()
+        self.assertEqual(read_mobile()["results"], {})
+        send(order)
+        tablet.cycle()
+        self.assertEqual(tablet.shared_account()["balance"], 15)
+        primary.cycle()
+        tablet.cycle()
+        frame = read_mobile()
+        result = frame["results"][device]
+        self.assertEqual(result["id"], order["id"])
+        self.assertRegex(result["ticket"], "^[0-9a-f]{32}$")
+        self.assertEqual(frame["account"]["balance"], 5)
+        self.assertEqual(tablet.shared_account()["balance"], 5)
+        self.assertEqual(set(frame["account"]["audit"][0]), {"kind", "at", "minutes"})
+        primary = DeviceRewards(self.ledger, primary.root, primary.settings_path, primary.device_id)
+        primary.cycle()
+        replay = read_mobile()
+        self.assertGreater(replay["at"], frame["at"])
+        self.assertEqual(replay["results"][device], result)
+        self.assertEqual(replay["account"]["balance"], 5)
+        send({**order, "id": uuid.uuid4().hex})
+        primary.cycle()
+        self.assertIn("先在 Curbox 使用", read_mobile()["results"][device]["error"])
+        self.now += 11 * MINUTE
+        send({**order, "id": uuid.uuid4().hex, "used": result["ticket"]})
+        primary.cycle()
+        self.assertIn("余额不足", read_mobile()["results"][device]["error"])
+        send({**order, "id": uuid.uuid4().hex, "created": self.now - DAY})
+        primary.cycle()
+        self.assertIn("申请已过期", read_mobile()["results"][device]["error"])
 
     def test_reward_sync_merges_evidence_and_shares_authoritative_balance(self):
         primary, secondary = self.paired_devices()

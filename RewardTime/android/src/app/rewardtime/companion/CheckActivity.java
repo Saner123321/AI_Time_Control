@@ -23,6 +23,11 @@ public final class CheckActivity extends Activity {
         openedAt = SystemClock.elapsedRealtime();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         String requestId = intent.getStringExtra("request_id");
+        MobileSync mobile = new MobileSync(this);
+        if (mobile.paired() && mobile.signedIn()) {
+            showMobile(mobile, requestId);
+            return;
+        }
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("兑换 10 分钟")
             .setMessage("确认后从奖励账户扣除 10 分钟。实际开放时长由此 Curbox 规则设置。")
@@ -66,6 +71,43 @@ public final class CheckActivity extends Activity {
                     });
                 }
             }, "reward-time-redemption").start();
+        });
+    }
+
+    private void showMobile(MobileSync mobile, String requestId) {
+        if (!mobile.ready()) {
+            new AlertDialog.Builder(this).setTitle("奖励时间")
+                .setMessage(mobile.pending() ? "主电脑正在确认兑换。额度到账后，回到这里使用。"
+                    : "请先在奖励时间兑换 10 分钟额度。")
+                .setNegativeButton("返回", (view, button) -> finish())
+                .setPositiveButton("打开奖励时间", (view, button) -> {
+                    startActivity(new Intent(this, MainActivity.class));
+                    finish();
+                }).setOnCancelListener(view -> finish()).show();
+            return;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("使用 10 分钟奖励额度")
+            .setMessage("额度已由主电脑确认。确认后按当前 Curbox 规则开放。")
+            .setNegativeButton("取消", (view, button) -> finish())
+            .setPositiveButton("使用额度", null).setOnCancelListener(view -> finish()).create();
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.show();
+        Button use = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        use.setFilterTouchesWhenObscured(true);
+        use.setOnClickListener(view -> {
+            if (SystemClock.elapsedRealtime() - openedAt > 60_000) {
+                dialog.setMessage("请求已超时。请返回 Curbox 重新打开。");
+                use.setEnabled(false);
+                return;
+            }
+            try {
+                mobile.consume();
+                setResult(RESULT_OK, new Intent().putExtra("request_id", requestId));
+                finish();
+            } catch (IllegalStateException error) {
+                dialog.setMessage(error.getMessage());
+                use.setEnabled(false);
+            }
         });
     }
 

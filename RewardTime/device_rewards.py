@@ -2,6 +2,7 @@
 import base64
 from dataclasses import dataclass
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,9 @@ from windows_bridge import atomic_write
 
 POLICY_CONTEXT = b"AICT device sync v1"
 REWARD_CONTEXT = b"AICT reward sync v1"
+MOBILE_ACCOUNT_CONTEXT = b"AICT mobile account v1"
+MOBILE_REQUEST_CONTEXT = b"AICT mobile request v1"
+MOBILE_FIELDS = ("balance", "earned_today", "cap", "focus_seconds", "day", "daily_rule", "regular_today", "expiries", "audit")
 DEVICE_ID = re.compile(r"[0-9a-f]{32}")
 MAX_COMPRESSED = 8 * 1024 * 1024
 MAX_EXPANDED = 32 * 1024 * 1024
@@ -40,6 +44,10 @@ class Pairing:
     @property
     def mode(self):
         return "primary" if self.primary else "secondary"
+
+    @property
+    def mobile_key(self):
+        return hmac.digest(self.key, b"AICT mobile pairing v1", "sha256")
 
 
 def read_pairing(path):
@@ -143,6 +151,7 @@ class DeviceRewards:
         self.cached = None
         self.previous = None
         self.published = 0
+        self.mobile_publication = None
         self.received = {}
         self.conflict = False
         self.status = "沿用本机账本"
@@ -165,6 +174,7 @@ class DeviceRewards:
         if configuration != self.pairing:
             self.pairing = configuration
             self.previous = None
+            self.mobile_publication = None
             self.received.clear()
             self.conflict = False
             self.cached = self.read_cache(configuration) if not configuration.primary else None
@@ -190,6 +200,61 @@ class DeviceRewards:
 
     def can_request(self):
         return self.mode == "secondary" and self.bridge is not None and self.cached is not None and self.cached["data"].get("windows_redeem") is True
+
+    def mobile_pairing_code(self):
+        self.require_authority()
+        if self.mode != "primary":
+            raise Refusal("请先在主电脑开启 OneDrive 跨设备同步")
+        for name in ("OneDriveConsumer", "OneDriveCommercial", "OneDrive"):
+            root = os.environ.get(name)
+            if root and self.pairing.folder.is_relative_to(Path(root)):
+                folder = self.pairing.folder.relative_to(root).parts
+                data = {"version": 1, "folder": folder, "primary": self.device_id,
+                        "prefix": self.pairing.prefix, "key": base64.b64encode(self.pairing.mobile_key).decode()}
+                return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+        raise Refusal("当前跨设备同步目录不在 Windows 的 OneDrive 文件夹内")
+
+    def collect_mobile(self, pairing):
+        results = {}
+        prefix = f"{pairing.prefix}mobile-request-"
+        for path in pairing.folder.glob(prefix + "*.bin"):
+            device = path.stem[len(prefix):]
+            if not DEVICE_ID.fullmatch(device):
+                continue
+            try:
+                order = json.loads(read_bytes(path, pairing.mobile_key, MOBILE_REQUEST_CONTEXT, 2048))
+                if (order.get("version") != 1 or order.get("device") != device or order.get("primary") != self.device_id
+                        or not DEVICE_ID.fullmatch(order.get("id", "")) or type(order.get("created")) is not int
+                        or not isinstance(order.get("used"), str)
+                        or (order["used"] and not DEVICE_ID.fullmatch(order["used"]))):
+                    continue
+            except (OSError, InvalidTag, ValueError, TypeError, AttributeError):
+                continue
+            results[device] = self.ledger.settle_mobile_request(device, order)
+            if len(results) >= 16:
+                break
+        return results
+
+    def publish_mobile(self, pairing, account, results):
+        path = pairing.folder / f"{pairing.prefix}mobile-account-{self.device_id}.bin"
+        state = {field: account[field] for field in MOBILE_FIELDS}
+        state["audit"] = [{key: row[key] for key in ("kind", "at", "minutes")} for row in account["audit"]]
+        data = {"account": state, "results": results}
+        fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
+        last_at, last_fingerprint = self.mobile_publication or (0, None)
+        # Keep the timestamp monotonic across a host restart and a stale OneDrive read.
+        if last_at == 0 and path.is_file():
+            try:
+                last_at = json.loads(read_bytes(path, pairing.mobile_key, MOBILE_ACCOUNT_CONTEXT, 64 * 1024))["at"]
+            except (OSError, InvalidTag, ValueError, TypeError, KeyError):
+                pass
+        now = max(now_ms(), last_at + 1)
+        if fingerprint == last_fingerprint and now - last_at < PUBLISH_HEARTBEAT and path.is_file():
+            return
+        frame = dict(version=1, primary=self.device_id, at=now, **data)
+        encoded = json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode()
+        atomic_write(path, pack_bytes(encoded, pairing.mobile_key, MOBILE_ACCOUNT_CONTEXT))
+        self.mobile_publication = (now, fingerprint)
 
     def outbox_path(self, pairing):
         return self.root / f"{pairing.prefix}reward-request.json"
@@ -354,11 +419,13 @@ class DeviceRewards:
             self.mode = "primary"
             results = {}
             acknowledgements = [self.collect_peer(pairing, device, results) for device in peers]
+            mobile_results = self.collect_mobile(pairing)
             account = self.ledger.snapshot()
             account["study_viewing_sync"] = True
             if self.bridge is not None:
                 account.update(windows_redeem=True, windows_results=results)
             self.publish(pairing, account)
+            self.publish_mobile(pairing, account, mobile_results)
             seen = [ack for ack in acknowledgements if ack is not None]
             self.status = ("平板已确认收到这次余额" if any(ack >= self.published for ack in seen)
                            else "已合并平板记录，等待平板确认余额" if seen else "本机奖励已发布，等待平板接收")

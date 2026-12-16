@@ -133,6 +133,10 @@ CREATE TABLE IF NOT EXISTS windows_request (
     device TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL,
     PRIMARY KEY(device, request)
 );
+CREATE TABLE IF NOT EXISTS mobile_request (
+    device TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL,
+    PRIMARY KEY(device, request)
+);
 CREATE TABLE IF NOT EXISTS audit (
     sequence INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL,
     ref TEXT NOT NULL, minutes INTEGER NOT NULL, detail TEXT NOT NULL
@@ -390,6 +394,29 @@ class Ledger:
             db.execute("INSERT INTO windows_request VALUES(?,?,?)", (device, request, json.dumps(result)))
             return result
 
+    def settle_mobile_request(self, device, order):
+        request = order["id"]
+        with self.transaction() as (db, now):
+            saved = db.execute("SELECT result FROM mobile_request WHERE device=? AND request=?",
+                               (device, request)).fetchone()
+            if saved:
+                return json.loads(saved["result"])
+            try:
+                if not order["created"] <= now + 120_000 or now >= order["created"] + DAY:
+                    raise Refusal("兑换申请已过期，请重新发起")
+                prior = db.execute("""SELECT id,issued FROM redemption WHERE target='curbox_mobile' AND scope=?
+                                      ORDER BY issued DESC, rowid DESC LIMIT 1""", (device,)).fetchone()
+                if prior and prior["id"] != order["used"]:
+                    raise Refusal("手机还有一份已兑换的额度，请先在 Curbox 使用")
+                if prior and prior["issued"] + 10 * MINUTE > now:
+                    raise Refusal("请等当前奖励时段结束后再兑换")
+                receipt = self.redeem_in_transaction(db, now, "curbox_mobile", f"{device}:{request}", 10, device, None)
+                result = {"id": request, "ticket": receipt["id"]}
+            except Refusal as error:
+                result = {"id": request, "error": str(error)}
+            db.execute("INSERT INTO mobile_request VALUES(?,?,?)", (device, request, json.dumps(result)))
+            return result
+
     def redeem_in_transaction(self, db, now, target, request, minutes, scope, quota):
         if type(minutes) is not int or minutes <= 0 or (target == "curbox" and minutes != 10):
             raise Refusal("此设备不支持该兑换时长")
@@ -416,7 +443,7 @@ class Ledger:
                     raise Refusal("上次兑换正在应用，请刷新后重试")
                 if latest["scope"] != scope and quota.used_ticks < latest["baseline_ticks"] + latest["minutes"] * TICKS_PER_MINUTE:
                     raise Refusal("另一台设备在这个时段已有一笔兑换，等共享用量同步并用完后再试")
-        elif db.execute("SELECT 1 FROM redemption WHERE target=? AND until>?", (target, now)).fetchone():
+        elif target != "curbox_mobile" and db.execute("SELECT 1 FROM redemption WHERE target=? AND until>?", (target, now)).fetchone():
             raise Refusal("此设备已有正在生效的兑换")
         credits = db.execute("SELECT id,remaining FROM credit WHERE remaining>0 ORDER BY expires,id").fetchall()
         balance = sum(row["remaining"] for row in credits)
@@ -490,5 +517,5 @@ class Ledger:
                     "expiries": [tuple(row) for row in db.execute("SELECT expires,sum(remaining) FROM credit WHERE remaining>0 GROUP BY expires")],
                     "focus_seconds": series[-1]["focus_seconds"] or 0,
                     "sources": [dict(row) for row in sources], "tasks": [dict(row) for row in tasks],
-                    "active": [dict(row) for row in db.execute("SELECT id,target,minutes,issued,until FROM redemption WHERE until>? AND target!='windows_quota'", (now,))],
+                    "active": [dict(row) for row in db.execute("SELECT id,target,minutes,issued,until FROM redemption WHERE until>? AND target NOT IN ('windows_quota','curbox_mobile')", (now,))],
                     "audit": [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY sequence DESC LIMIT 40")]}
