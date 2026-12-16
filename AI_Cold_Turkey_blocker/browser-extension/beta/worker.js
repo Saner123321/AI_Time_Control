@@ -288,7 +288,28 @@ chrome.webNavigation?.onHistoryStateUpdated?.addListener(e=>{
   if(e.frameId!==0||!plan.reviewYouTube||!youtubeVideoKey(e.url))return;
   void chrome.tabs.get(e.tabId).then(tab=>{if(tab.url===e.url)return protect(tab);}).catch(()=>{});
 });
-chrome.action.onClicked.addListener(()=>chrome.tabs.create({url:chrome.runtime.getURL('blocked.html')}));
+async function changeLabel({key,previous,label}){
+  const records=await recordedReviews();
+  const index=records.findIndex(row=>row.key===key);
+  if(index<0 || records[index].label!==previous)return {saved:false,stale:true};
+  if(previous===label)return {saved:true};
+  const next=records.slice();
+  const row=records[index];
+  next[index]={...row,label,initialLabel:row.initialLabel??previous,editedUtc:new Date().toISOString()};
+  await chrome.storage.local.set({[reviewStorageKey]:next});
+  reviewRecords=next;
+  requestPulse();
+  // Old Study grants can outlive a label change even when the policy hasn't changed.
+  try{
+    await reconcileGrants(plan);
+    const tabs=await chrome.tabs.query({});
+    for(const tab of tabs)if(videoKey(tab.url)===key)await protect(tab);
+    return {saved:true};
+  }catch{
+    applied='';checkedPlan='';requestPulse();
+    return {saved:true,pending:true};
+  }
+}
 function focusReturn(url){
   const guard=plan.groups.find(g=>g.id==='4bf12943-7945-4252-88f0-82242cfcd1ce');
   if(!focusStatus?.returnUrl || !guard || !denies({groups:[guard]},url))return {};
@@ -299,6 +320,13 @@ function focusReturn(url){
   return {};
 }
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
+  if(message?.type==='aict-change-label'){
+    if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL('reviews.html') ||
+       !labels.includes(message.label) || !labels.includes(message.previous) ||
+       typeof message.key!=='string'){reply({saved:false});return false;}
+    serial(()=>changeLabel(message)).then(reply,()=>reply({saved:false}));
+    return true;
+  }
   if(message?.type==='aict-card-title'){
     if(sender.id===chrome.runtime.id && sender.frameId===0 && plan.reviewBilibili &&
         /^https:\/\/(?:[a-z0-9-]+\.)*bilibili\.com\//i.test(sender.url??'') &&

@@ -177,6 +177,27 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.equal((await gate(favoriteStudy)).studyApproved,true);
     assert.equal((await gate(study)).blocked,true,'Mixed does not override a scheduled block');
     activeUrl=manualStudy;
+    const popup={id:'test',url:'chrome-extension://test/reviews.html'};
+    const change=(previous,label,source=popup,key=manualKey)=>new Promise(resolve=>
+      statusListener({type:'aict-change-label',key,previous,label},source,resolve));
+    const original=savedRecords.find(row=>row.key===manualKey);
+    assert.equal((await change('Study','Entertainment',studySender)).saved,false);
+    assert.equal((await change('Study','Invalid')).saved,false);
+    assert.equal((await change('Study','Entertainment',popup,'BV0000000000')).stale,true);
+    assert.ok(session.some(rule=>new RegExp(rule.condition.regexFilter).test(favoriteStudy)));
+    assert.equal((await change('Study','Entertainment')).saved,true);
+    const edited=savedRecords.find(row=>row.key===manualKey);
+    assert.equal(edited.label,'Entertainment');
+    assert.equal(edited.initialLabel,'Study');
+    assert.equal(edited.atUtc,original.atUtc);
+    assert.deepEqual(edited.predictions,original.predictions);
+    assert.deepEqual(edited.metadata,original.metadata);
+    assert.equal(savedRecords.length,2);
+    assert.equal((await gate(manualStudy)).blocked,true);
+    assert.ok(!session.some(rule=>new RegExp(rule.condition.regexFilter).test(favoriteStudy)));
+    assert.equal((await change('Study','Unknown')).stale,true);
+    assert.equal((await change('Entertainment','Study')).saved,true);
+    assert.equal((await gate(favoriteStudy)).studyApproved,true);
     await listener({ok:true,browserPlan:{...labeledPlan,fingerprint:'manual-study-hard',
       groups:[labeledQuota,{...bili,reasons:['WeeklySchedule']}] }});
     const stillHard=(await gate(manualStudy));

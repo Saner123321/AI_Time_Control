@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>专注计划 · 视频分类</title>
+<style>
+:root{color-scheme:light dark;--ink:#18294a;--muted:#556580;--accent:#374fc1;--line:#d5deef;--bg:#f5f7fc;--paper:white;--soft:#edf1ff}
+@media(prefers-color-scheme:dark){:root{--ink:#eff3ff;--muted:#b3c0d8;--accent:#aabaff;--line:#3b4760;--bg:#151e30;--paper:#202c43;--soft:#2d3d61}}
+*{box-sizing:border-box}
+body{width:376px;margin:0;padding:16px;color:var(--ink);background:var(--bg);font:13px/1.55 "Microsoft YaHei",sans-serif}
+header,.line,li button{display:flex;align-items:center;justify-content:space-between;gap:10px}
+h1{font-size:18px;margin:0}h2{font-size:14px;margin:0}
+a,button{color:var(--accent);cursor:pointer}a{text-decoration:none}
+button,input{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--paper);padding:7px}
+button:hover,a:hover{background:var(--soft)}:focus-visible{outline:2px solid var(--accent)}
+section{margin:12px 0;padding:12px;border:1px solid var(--line);background:var(--paper);border-radius:12px}
+#title{font-weight:600;font-size:15px;margin:6px 0;overflow-wrap:anywhere;max-height:70px;overflow:auto}
+#choices{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}
+[aria-pressed=true]{color:var(--paper);background:var(--accent);border-color:var(--accent)}
+button:disabled{cursor:default}#back{border:none;padding:0 4px}
+small,#status,#which,#empty{color:var(--muted);font-size:12px}#status{margin:8px 0 0}
+input{width:100%;margin:8px 0;padding:8px 10px;color:inherit}
+ul{margin:0;padding:0;list-style:none;max-height:190px;overflow:auto}
+li button{width:100%;background:transparent;border:1px solid transparent;text-align:left;color:inherit;padding:7px}
+li button[aria-current=true]{border-color:var(--line);background:var(--soft)}
+li span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li b{color:var(--accent);flex:none;font-size:12px}
+</style>
+</head>
+<body>
+<header><h1>视频分类</h1><a href="blocked.html" target="_blank" rel="noopener">浏览器保护 ↗</a></header>
+<section>
+<div class="line"><span id="which">正在读取当前视频…</span><button id="back" hidden>回到当前视频</button></div>
+<div id="title"></div>
+<div id="choices" role="group" aria-label="点击修改分类"></div>
+<div id="status" role="status"></div>
+</section>
+<div class="line"><h2>分类记录</h2><small id="count"></small></div>
+<input type="search" id="search" placeholder="搜索标题、BV 号、YouTube ID 或分类" aria-label="搜索分类记录">
+<ul id="list"></ul>
+<div id="empty" hidden>没有找到匹配记录</div>
+<script type="module" src="reviews.js"></script>
+</body>
+</html>
