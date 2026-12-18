@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="study-materials-v50";public const string Release="0.27.6";}
+public static class ComponentVersion {public const string Revision="live-reviews-v51";public const string Release="0.27.6";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus,GetStudyViewing}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
@@ -57,10 +57,11 @@ public sealed record Request {
         ManualViewing?.ContinueFocus?.Validate();
         if(Browser?.StudyNavigation is {} studyUrl && (studyUrl.Length>512 || BilibiliPlayback.StudyVideoKey(studyUrl) is null&&YouTubeReview.NavigationKey(studyUrl) is null))throw new ArgumentException("无效的视频分类网址。");
         if(Browser is {StudyLabelKey:{} label} labeled
-            && (labeled.ActiveTabId is null || BilibiliPlayback.StudyVideoKey(labeled.Url)!=label))
+            && (labeled.ActiveTabId is null || BilibiliPlayback.StudyLabelKey(labeled.Url)!=label))
             throw new ArgumentException("学习分类与前台视频不一致。");
         if(Browser is {StudyViewing:true} viewing && (!viewing.Focused || viewing.ActiveTabId is null
-            || BilibiliPlayback.StudyVideoKey(viewing.Url) is null && !YouTubeReview.IsPlayback(viewing.Url)))
+            || BilibiliPlayback.StudyVideoKey(viewing.Url) is null && !YouTubeReview.IsPlayback(viewing.Url)
+               && !(viewing.LivePlaying && viewing.StudyLabelKey is not null && BilibiliPlayback.IsLiveRoom(viewing.Url))))
             throw new ArgumentException("学习播放样本与前台标签页不一致。");
         if(Browser is {} sample && (sample.FocusVersion is <0 or >8 || sample.ActiveTabId is <0 || sample.Video is {} video && sample.ActiveTabId!=video.TabId))throw new ArgumentException("前台标签页不一致。");
         if(Browser is {LivePlaying:true} live && (live.ActiveTabId is null || !BilibiliPlayback.IsLiveRoom(live.Url)))throw new ArgumentException("直播播放样本与标签页不一致。");
@@ -88,6 +89,7 @@ public sealed record Response(bool Ok,string Code,string Message,Status? Status=
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StudyCheckKey {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public StudyReviewMetadata? StudyReview {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public FocusContinuationResult? FocusContinued {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool LiveStudyEnabled {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool StudyViewingEnabled {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool LocalStudyEnabled {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public ImmutableArray<StudyViewingInterval>? StudyViewing {get;init;}

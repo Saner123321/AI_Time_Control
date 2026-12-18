@@ -27,7 +27,7 @@ public static class RuleEngine {
     static bool Matches(RuleGroup group,ActivityContext context,IReadOnlySet<string>? essentialApplications,IReadOnlySet<string>? studyVideos) {
         bool Exempt(string address) {
             if(studyVideos is not null && BilibiliPlayback.HasSiteScope(group)
-                && BilibiliPlayback.StudyVideoKey(address) is {} key && studyVideos.Contains(key))return true;
+                && BilibiliPlayback.StudyLabelKey(address) is {} key && studyVideos.Contains(key))return true;
             bool narrow=context.NarrowBilibiliBrowseExceptions && BilibiliPlayback.HasSiteScope(group) && BilibiliPlayback.IsPlayback(address);
             return group.WebsiteExceptions.Any(pattern=>(!narrow || !BilibiliPlayback.IsBrowseWildcard(pattern)) && WebsitePattern.Matches(pattern,address));
         }

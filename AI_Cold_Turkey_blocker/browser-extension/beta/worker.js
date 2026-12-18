@@ -1,4 +1,4 @@
-import {denies, normalized, studyKey, isSearchedVideo, youtubeVideoKey} from './rules.js';
+import {denies, normalized, liveKey, studyKey, isSearchedVideo, youtubeVideoKey} from './rules.js';
 import {blockingReasons} from './reasons.js';
 import {NetworkRecovery} from './network-recovery.js';
 import {navigationRules,FAST_ALLOW_ID} from './navigation.js';
@@ -7,7 +7,7 @@ import {suggestion,fetchPublicVideo,readRepair,supplement} from './review-metada
 const recovery=new NetworkRecovery();let pendingSince=0,urgent=false,retryTimer=null,retryUntil=0;
 let port, pending=false, applied='', plan={groups:[],required:false}, profileId='', attemptedDomain=null, lastReadback=0;
 let focusStatus=null,studyCheckKey=null,studyReview=null,reviewRecords=null;
-let studyViewingEnabled=false;
+let studyViewingEnabled=false,liveStudyEnabled=false;
 let localStudyEnabled=false;
 let continuation=null;
 function pauseFor(url,visitPlan=plan){
@@ -61,7 +61,9 @@ function scheduleLookup(key){
     }catch{}finally{setTimeout(()=>lookups.delete(key),30000);}
   },450);
 }
-const videoKey=url=>studyKey(url)??youtubeVideoKey(url);
+const videoKey=url=>studyKey(url)??liveKey(url)??youtubeVideoKey(url);
+const isLive=key=>key?.startsWith('live:')===true;
+const bucket=key=>isLive(key)?'live':isYouTube(key)?'youtube':'video';
 const isYouTube=key=>key?.startsWith('yt:')===true;
 const reviewEnabled=(key,current=plan)=>!!key&&(isYouTube(key)?current.reviewYouTube:current.reviewBilibili);
 async function recordedReviews(){
@@ -72,11 +74,11 @@ async function recordedReviews(){
   return reviewRecords;
 }
 function planForVisit(url,current){
-  const key=current.reviewBilibili?studyKey(url):null;
+  const key=current.reviewBilibili?(studyKey(url)??(liveStudyEnabled?liveKey(url):null)):null;
   if(!key)return current;
   const label=reviewRecords?.find(row=>row.key===key)?.label;
   const labeledStudy=label==='Study'&&current.useStudyLabels;
-  const searchedMixed=label==='Mixed'&&isSearchedVideo(url);
+  const searchedMixed=!isLive(key)&&label==='Mixed'&&isSearchedVideo(url);
   if(!labeledStudy&&!searchedMixed)return current;
   const groups=current.groups.filter(group=>!(labeledStudy&&group.allowLabeledStudy||searchedMixed&&group.allowSearchedMixed));
   return groups.length===current.groups.length?current:{...current,groups};
@@ -156,6 +158,7 @@ function connect(){
             void fillMissing({[studyReview.key]:studyReview}).catch(()=>{});
         }
         studyViewingEnabled=response.studyViewingEnabled===true;
+        liveStudyEnabled=response.liveStudyEnabled===true;
         localStudyEnabled=response.localStudyEnabled===true;
         const next=response.browserPlan;
         const changed=next.fingerprint!==applied;
@@ -178,7 +181,7 @@ function connect(){
       }catch(e){if(applied)urgent=true;applied='';await chrome.action.setBadgeText({text:'!'});console.error(e);}
       finally{if(port===connection){pending=false;if(urgent)queueMicrotask(()=>void pulse());}}
     });});
-    connection.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(port!==connection)return;port=null;pending=false;focusStatus=null;studyCheckKey=null;studyReview=null;studyViewingEnabled=false;setTimeout(connect,1000);});
+    connection.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(port!==connection)return;port=null;pending=false;focusStatus=null;studyCheckKey=null;studyReview=null;studyViewingEnabled=false;liveStudyEnabled=false;setTimeout(connect,1000);});
     pulse();
   }catch(e){port=null;pending=false;setTimeout(connect,1000);}
 }
@@ -210,7 +213,7 @@ async function pulse(){
       }
     }catch{}
     const activeTabId=Number.isInteger(tabs[0]?.id)?tabs[0].id:null;
-    const activeStudyKey=plan.useStudyLabels&&url?studyKey(url):null;
+    const activeStudyKey=plan.useStudyLabels&&url?(studyKey(url)??(liveStudyEnabled?liveKey(url):null)):null;
     const studyLabelKey=activeStudyKey&&activeTabId!==null&&window.focused
       && reviewRecords?.some(row=>row.key===activeStudyKey&&row.label==='Study')?activeStudyKey:null;
     let video=null,livePlaying=false;
@@ -232,7 +235,9 @@ async function pulse(){
     }
     let studyViewing=false;
     const viewingKey=studyViewingEnabled && window.focused && activeTabId!==null && url ? videoKey(url) : null;
-    if(viewingKey && reviewRecords?.some(row=>row.key===viewingKey && row.label==='Study')){
+    if(isLive(viewingKey)){
+      studyViewing=livePlaying && liveStudyEnabled && studyLabelKey===viewingKey;
+    }else if(viewingKey && reviewRecords?.some(row=>row.key===viewingKey && row.label==='Study')){
       try{
         const playing=await chrome.tabs.sendMessage(activeTabId,{type:'aict-study-playback',url},{frameId:0});
         studyViewing=playing===true && reviewRecords.some(row=>row.key===viewingKey && row.label==='Study');
@@ -331,7 +336,9 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(sender.id===chrome.runtime.id && sender.frameId===0 && plan.reviewBilibili &&
         /^https:\/\/(?:[a-z0-9-]+\.)*bilibili\.com\//i.test(sender.url??'') &&
         typeof message.key==='string' && !hint(message.key))
-      remember(suggestion(message.key,message.title));
+      remember(/^live:[0-9]{1,18}$/.test(message.key)&&typeof message.title==='string'
+        ?{key:message.key,title:message.title.slice(0,250),tags:[],baseline:'Unknown',source:'link'}
+        :suggestion(message.key,message.title));
     return false;
   }
   if(message?.type==='aict-continue-focus'){
@@ -361,7 +368,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       if(records.some(row=>row.key===key))return {saved:true};
       const entry={key,atUtc:new Date().toISOString(),label:message.label,metadata:hint(key)??shown.metadata,
         predictions:shown.report.predictions,task:isYouTube(key)?null:focusStatus?.task||null};
-      const sameSite=row=>isYouTube(row.key)===isYouTube(key);
+      const sameSite=row=>bucket(row.key)===bucket(key);
       const next=[...records.filter(row=>!sameSite(row)),...[...records.filter(sameSite),entry].slice(-500)];
       await chrome.storage.local.set({[reviewStorageKey]:next});
       reviewRecords=next;
@@ -399,17 +406,17 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
         }
         if(!shown.report){
           requestPulse();
-          if(!metadata || metadata.source==='link')scheduleLookup(video);
+          if(!isLive(video) && (!metadata || metadata.source==='link'))scheduleLookup(video);
         }
         if(!shown.report || (metadata?.title && (!shown.metadata?.title || shown.metadata.source && !metadata.source ||
             shown.metadata.source==='link' && metadata.source!=='link'))){
           shown.metadata=metadata;
-          const sameSite=row=>isYouTube(row.key)===isYouTube(video);
+          const sameSite=row=>bucket(row.key)===bucket(video);
           shown.report=reviewReport(metadata,records.filter(sameSite),
-            isYouTube(video)?records.filter(row=>!sameSite(row)):[]);
+            isYouTube(video)?records.filter(row=>bucket(row.key)==='video'):[]);
         }
         return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},
-          updating:Date.now()-shown.started<5500 && (!shown.metadata?.title || shown.metadata.source==='link'),...title};
+          updating:!isLive(video) && Date.now()-shown.started<5500 && (!shown.metadata?.title || shown.metadata.source==='link'),...title};
       }
     }
     const visitPlan=planForVisit(u.href,plan);

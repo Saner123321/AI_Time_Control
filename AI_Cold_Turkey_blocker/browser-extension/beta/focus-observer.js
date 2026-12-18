@@ -10,8 +10,9 @@
     if(!anchor)return;
     let url;
     try{url=new URL(anchor.href);}catch{return;}
-    if(!/^https:\/\/(?:(?:www|m)\.)?bilibili\.com$/.test(url.origin))return;
-    const key=/^\/video\/(BV[A-Za-z0-9]{10})\/?$/.exec(url.pathname)?.[1];
+    const room=url.origin==='https://live.bilibili.com' && /^\/([0-9]{1,18})\/?$/.exec(url.pathname);
+    if(!room && !/^https:\/\/(?:(?:www|m)\.)?bilibili\.com$/.test(url.origin))return;
+    const key=room?'live:'+room[1]:/^\/video\/(BV[A-Za-z0-9]{10})\/?$/.exec(url.pathname)?.[1];
     if(!key)return;
     const card=anchor.closest('.bili-video-card,.video-page-card-small,.video-card,.video-item');
     const heading=card?.querySelector('.bili-video-card__info--tit,.title,h3');

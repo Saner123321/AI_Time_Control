@@ -50,6 +50,20 @@ namespace Aict.Core.Tests;
 
     static FocusSession Paused(Clock clock)=>new(Guid.NewGuid(),"","https://study.invalid/",FocusMode.Intervene,null,5,clock.UtcNow.AddMinutes(5));
 
+    [TestMethod] public async Task RoomStudyLabelIsBoundToOneRoomAndExemptsOnlyItsUsage(){
+        const string room="https://live.bilibili.com/123/?from=home";
+        var clock=new Clock();
+        using var server=Open(clock,SiteRule() with {DailyQuota=TimeSpan.FromSeconds(1)}).Server;
+        var response=await Sample(server,room,null,studyLabel:"live:123");
+        Assert.IsTrue(response.LiveStudyEnabled);
+        clock.Uptime=1000;
+        await Sample(server,"https://live.bilibili.com/456",null);
+        Assert.AreEqual(0L,(await server.Handle(new())).Status!.Usage.Single().UsedTicks);
+        clock.Uptime=2000;
+        await Sample(server,room,null);
+        Assert.AreEqual(TimeSpan.FromSeconds(1).Ticks,(await server.Handle(new())).Status!.Usage.Single().UsedTicks);
+    }
+
     [TestMethod] public async Task ExplicitStudyLabelKeepsBilibiliLearningOutsideTheEntertainmentQuota(){
         var clock=new Clock();
         using var server=Open(clock,SiteRule() with {DailyQuota=TimeSpan.FromSeconds(1)}).Server;

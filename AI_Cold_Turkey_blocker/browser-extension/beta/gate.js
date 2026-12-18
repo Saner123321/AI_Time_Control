@@ -80,8 +80,9 @@ async function check(){if(checking)return;checking=true;try{
   if(s?.reviewRequired){
     document.getElementById('retry').hidden=true;
     renderReasons(document.getElementById('reasons'),[]);
-    document.getElementById('heading').textContent='这条视频属于哪一类？';
-    document.getElementById('state').textContent=s.updating?'可以直接选择，视频资料正在后台补齐。':'选择后按现有规则进入。';
+    const live=s.key.startsWith('live:');
+    document.getElementById('heading').textContent=live?'这个直播间属于哪一类？':'这条视频属于哪一类？';
+    document.getElementById('state').textContent=live?'按房间号 '+s.key.slice(5)+' 记住分类，之后可点插件修改。':s.updating?'可以直接选择，视频资料正在后台补齐。':'选择后按现有规则进入。';
     clearTimeout(updateTimer);
     if(s.updating)updateTimer=setTimeout(()=>{if(location.hash===requested && !review.hidden)void check();},250);
     renderReview(s.key,s.review);show('review');return;

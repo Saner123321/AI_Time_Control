@@ -361,7 +361,7 @@ public sealed class Authority:IDisposable {
                 if(b.BlockedDomain is {} denied && web.Groups.Any(g=>Plans.Denies(g,denied)))log?.Invoke("WebsiteNavigationDenied",new{browser=b.Browser,domain=PolicyValidation.Domain(denied)});
                 return new(true,"OK","浏览器计划",BrowserPlan:web,BrowserNetwork:networkStates.FirstOrDefault(n=>n.Browser==b.Browser)){
                     Focus=CurrentFocus(),StudyCheckKey=checking,StudyReview=metadata,
-                    FocusContinued=continued,StudyViewingEnabled=true};
+                    FocusContinued=continued,StudyViewingEnabled=true,LiveStudyEnabled=true};
             }
             if(request.FocusTask is {} focusTask)return UpdateFocusTask(focusTask);
             if(request.FocusReview is {} focusReview)return ReviewFocus(focusReview);

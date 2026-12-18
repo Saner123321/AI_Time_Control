@@ -49,7 +49,7 @@ function provenAllowed(group,p){
 export function navigationRules(plan,gateUrl,{universal=false}={}){
   if(!gateUrl.startsWith('chrome-extension://'))throw Error('确认页必须来自本组件');
   const studyGate=plan.reviewBilibili?[{id:900,priority:1100,action:{type:'redirect',redirect:{regexSubstitution:gateUrl+'#\\1'}},
-    condition:{regexFilter:'(^https?://(?:www\\.|m\\.)?bilibili\\.com/video/BV[A-Za-z0-9]{10}/?(?:\\?[^#]*)?$)',resourceTypes:['main_frame']}}]:[];
+    condition:{regexFilter:'(^(?:https?://(?:www\\.|m\\.)?bilibili\\.com/video/BV[A-Za-z0-9]{10}|https://live\\.bilibili\\.com/[0-9]{1,18})/?(?:\\?[^#]*)?$)',resourceTypes:['main_frame']}}]:[];
   if(plan.reviewYouTube){
     // Keep the DNR prefilter within Chromium's compiled regex limit. The
     // gate validates the exact video ID before it requests or saves a review.

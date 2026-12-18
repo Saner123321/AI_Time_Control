@@ -42,12 +42,22 @@ namespace Aict.Core.Tests;
         await Observe(fileTab,idle:1);
         Assert.ThrowsExactly<ArgumentException>(()=>new Request{Command=Command.BrowserPulse,
             Browser=browser with {Focused=false}}.Validate());
+        var live=browser with {Domain="live.bilibili.com",Url="https://live.bilibili.com/123",
+            LivePlaying=true,StudyLabelKey="live:123"};
+        void ValidateLive(BrowserSample sample)=>new Request{Command=Command.BrowserPulse,Browser=sample}.Validate();
+        ValidateLive(live);
+        Assert.ThrowsExactly<ArgumentException>(()=>ValidateLive(live with {StudyLabelKey="live:456"}));
+        Assert.ThrowsExactly<ArgumentException>(()=>ValidateLive(live with {LivePlaying=false}));
+        Assert.ThrowsExactly<ArgumentException>(()=>ValidateLive(live with {StudyLabelKey=null}));
+        await Observe(live);
+        await Observe(live with {StudyViewing=false,StudyLabelKey=null});
+        await Observe(live,locked:true);
         var store=new ActivityRepository(file);
         store.AddStudyViewing(frames);
         store.AddStudyViewing(frames);
         var intervals=store.ReadStudyViewing(0);
-        Assert.HasCount(4,intervals);
-        Assert.AreEqual(4000L,intervals.Sum(row=>row.EndMs-row.StartMs));
+        Assert.HasCount(4,intervals); // Adjacent material and live study frames coalesce.
+        Assert.AreEqual(5000L,intervals.Sum(row=>row.EndMs-row.StartMs));
         Assert.AreEqual(intervals[^1],store.ReadStudyViewing(intervals[^2].EndMs).Single());
     }
     [TestMethod]public void NonQuotaActivitySplitsMidnightAndSeparatesApplicationFromWebsite(){var start=new DateTimeOffset(2026,11,3,15,59,59,TimeSpan.Zero);var rows=ActivityAccounting.Expand(new("Asia/Shanghai",new(start,TimeSpan.FromSeconds(2),new("app-id","example.com")),"Browser.exe"));Assert.AreEqual(4,rows.Length);Assert.AreEqual(2,rows.Count(r=>r.Kind=="app"));Assert.IsTrue(rows.All(r=>r.KnownTicks==TimeSpan.TicksPerSecond));}

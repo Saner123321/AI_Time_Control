@@ -269,6 +269,37 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     statusListener({type:'aict-card-title',key:cardKey,title:'点击时的标题'},
       {...sender,url:'https://search.bilibili.com/all'},()=>{});
     assert.equal((await gate(lateUrl.replace(lateKey,cardKey))).videoTitle,'点击时的标题');
+    const room='https://live.bilibili.com/123456?from=follow';
+    const livePlan={ok:true,browserPlan:labeledPlan,studyViewingEnabled:true,liveStudyEnabled:true};
+    await listener(livePlan);
+    const firstVisit=await gate(room);
+    assert.equal(firstVisit.reviewRequired,true);
+    assert.equal(firstVisit.key,'live:123456');
+    assert.equal(firstVisit.updating,false);
+    assert.equal(firstVisit.review.metrics.rules.total,0);
+    const vote=await new Promise(resolve=>statusListener({type:'aict-video-label',key:firstVisit.key,label:'Study'},
+      {...sender,url:'chrome-extension://test/gate.html#'+room},resolve));
+    assert.ok(vote.saved);
+    assert.equal((await gate('https://live.bilibili.com/123456/')).studyApproved,true);
+    assert.equal((await gate('https://live.bilibili.com/234567')).reviewRequired,true);
+    activeUrl=room;
+    chrome.tabs.sendMessage=async()=> '123456';
+    await listener(livePlan);await pulse();
+    assert.equal(messages.at(-1).studyViewing,true);
+    assert.equal(messages.at(-1).studyLabelKey,'live:123456');
+    assert.equal(messages.at(-1).livePlaying,true);
+    chrome.tabs.sendMessage=async()=>null;
+    await listener(livePlan);await pulse();
+    assert.equal(messages.at(-1).studyViewing,undefined);
+    chrome.tabs.sendMessage=async()=> '123456';
+    await listener({...livePlan,liveStudyEnabled:false});await pulse();
+    assert.equal(messages.at(-1).studyLabelKey,undefined);
+    assert.equal(messages.at(-1).studyViewing,undefined);
+    await listener(livePlan);
+    assert.ok((await change('Study','Mixed',popup,firstVisit.key)).saved);
+    assert.equal((await gate(room)).blocked,true);
+    await listener(livePlan);await pulse();
+    assert.equal(messages.at(-1).studyViewing,undefined);
     supported=regex=>!regex.includes('youtube')&&!regex.includes('youtu');
     await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'optional-review-regex',groups:[{mode:'BlockSelected',domains:['example.com'],exceptions:[]}]}});
     await pulse();

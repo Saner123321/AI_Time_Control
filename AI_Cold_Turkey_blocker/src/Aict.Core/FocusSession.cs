@@ -32,6 +32,9 @@ public static partial class BilibiliPlayback {
         && uri.Scheme=="https" && uri.IsDefaultPort && uri.UserInfo.Length==0
         && uri.IdnHost=="live.bilibili.com" && LiveRoomPath().IsMatch(uri.AbsolutePath);
 
+    public static string? StudyLabelKey(string? address) => IsLiveRoom(address)
+        ? "live:" + new Uri(address!).AbsolutePath.Trim('/') : StudyVideoKey(address);
+
     public static bool HasSiteScope(RuleGroup group) => group.Enabled && group.WebsiteMode == TargetMode.BlockSelected
         && group.WebsiteDomains.Any(pattern => pattern.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase)
                                              || pattern.Equals("*bilibili*", StringComparison.OrdinalIgnoreCase));

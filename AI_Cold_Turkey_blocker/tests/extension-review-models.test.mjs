@@ -2,7 +2,21 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {reviewReport} from '../browser-extension/beta/review-models.js';
 import {navigationRules} from '../browser-extension/beta/navigation.js';
-import {youtubeVideoKey} from '../browser-extension/beta/rules.js';
+import {youtubeVideoKey,liveKey} from '../browser-extension/beta/rules.js';
+
+test('live review matches only numeric Bilibili rooms and ignores tracking',()=>{
+  const rules=navigationRules({reviewBilibili:true,groups:[]},'chrome-extension://fixture/gate.html');
+  const matches=url=>rules.some(r=>new RegExp(r.condition.regexFilter,'i').test(url));
+  for(const url of ['https://live.bilibili.com/123','https://live.bilibili.com/123/?from=search']){
+    assert.equal(liveKey(url),'live:123');
+    assert.ok(matches(url));
+  }
+  for(const url of ['https://live.bilibili.com/','https://live.bilibili.com/123/test',
+      'https://live.bilibili.com.invalid/123','https://live.bilibili.com/p/eden','http://live.bilibili.com/123']){
+    assert.equal(liveKey(url),null);
+    assert.equal(matches(url),false);
+  }
+});
 
 test('similar examples grow in coverage and accuracy is calculated only from pre-label outcomes',()=>{
   const item=(label,title,predictions={rules:'Unknown',similar:'Unknown'})=>({label,metadata:{title},predictions});

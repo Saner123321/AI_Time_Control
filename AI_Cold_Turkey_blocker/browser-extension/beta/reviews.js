@@ -1,8 +1,8 @@
-import {studyKey,youtubeVideoKey} from './rules.js';
+import {studyKey,liveKey,youtubeVideoKey} from './rules.js';
 
 const names={Study:'学习',Entertainment:'娱乐',Mixed:'都有',Unknown:'说不准'};
 const el=id=>document.getElementById(id);
-const site=row=>row.key.startsWith('yt:')?'YouTube':'B 站';
+const site=row=>row.key.startsWith('live:')?'B 站直播':row.key.startsWith('yt:')?'YouTube':'B 站';
 const title=row=>row.metadata?.title || row.metadata?.titles?.[0] || row.key;
 let rows=[],current,selected,busy=false,limit=40;
 
@@ -13,7 +13,7 @@ function tabKey(url=''){
   if(url.startsWith(blocked)){
     try{url=decodeURIComponent(url.slice(blocked.length));}catch{return null;}
   }
-  return studyKey(url)??youtubeVideoKey(url);
+  return studyKey(url)??liveKey(url)??youtubeVideoKey(url);
 }
 
 function show(row,notice){
