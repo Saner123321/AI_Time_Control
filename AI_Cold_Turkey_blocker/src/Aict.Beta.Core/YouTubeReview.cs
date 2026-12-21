@@ -6,35 +6,14 @@ namespace Aict.Beta;
 
 public static partial class YouTubeReview {
     const string prefix="yt:", origin="https://www.youtube.com";
-    static readonly string[] scopeExamples=[
-        origin+"/", origin+"/watch?v=M7lc1UVf-VE", origin+"/shorts/M7lc1UVf-VE",
-        origin+"/live/M7lc1UVf-VE", origin+"/embed/M7lc1UVf-VE",
-        "https://m.youtube.com/", "https://youtube.com/", "https://youtu.be/M7lc1UVf-VE",
-        "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE"
-    ];
-
-    public static bool HasSiteScope(RuleGroup group)=>group.Enabled&&group.WebsiteMode==TargetMode.BlockSelected
-        && group.WebsiteDomains.Any(pattern=>scopeExamples.Any(url=>WebsitePattern.Matches(pattern,url)));
+    public static bool HasSiteScope(RuleGroup group)=>YouTubePlayback.HasSiteScope(group);
 
     // The worker sends only the canonical watch address. Reject alternate hosts,
     // user info and tracking parameters before any metadata request.
     public static string? NavigationKey(string? address)=>address is {} value&&Navigation().Match(value) is {Success:true} match
         ? prefix+match.Groups[1].Value : null;
 
-    public static bool IsPlayback(string? address){
-        if(!Uri.TryCreate(address,UriKind.Absolute,out var uri) || uri.Scheme is not ("https" or "http"))return false;
-        var path=uri.AbsolutePath.Trim('/').Split('/');
-        var host=uri.IdnHost;
-        string? id=null;
-        if(host=="youtu.be" && path is [var shortId])id=shortId;
-        if(host is "youtube.com" or "www.youtube.com" or "m.youtube.com"){
-            if(path is ["watch"])id=uri.Query.TrimStart('?').Split('&')
-                .FirstOrDefault(pair=>pair.StartsWith("v=",StringComparison.Ordinal))?[2..];
-            else if(path is ["shorts" or "live" or "embed", var videoId])id=videoId;
-        }
-        if((host is "youtube-nocookie.com" or "www.youtube-nocookie.com") && path is ["embed",var embedId])id=embedId;
-        return id is not null && Key().IsMatch(prefix+Uri.UnescapeDataString(id));
-    }
+    public static bool IsPlayback(string? address)=>YouTubePlayback.Key(address)!=null;
 
     public static async Task<VideoStudyMetadata?> ReadMetadata(string key,CancellationToken stop=default){
         if(!Key().IsMatch(key))return null;

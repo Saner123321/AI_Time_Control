@@ -74,6 +74,12 @@ async function recordedReviews(){
   return reviewRecords;
 }
 function planForVisit(url,current){
+  const youtube=current.reviewYouTube&&current.useYouTubeStudyLabels&&youtubeVideoKey(url);
+  if(youtube){
+    if(!reviewRecords?.some(row=>row.key===youtube&&row.label==='Study'))return current;
+    const groups=current.groups.filter(group=>!group.allowYouTubeStudy);
+    return groups.length===current.groups.length?current:{...current,groups};
+  }
   const key=current.reviewBilibili?(studyKey(url)??(liveStudyEnabled?liveKey(url):null)):null;
   if(!key)return current;
   const label=reviewRecords?.find(row=>row.key===key)?.label;
@@ -213,7 +219,8 @@ async function pulse(){
       }
     }catch{}
     const activeTabId=Number.isInteger(tabs[0]?.id)?tabs[0].id:null;
-    const activeStudyKey=plan.useStudyLabels&&url?(studyKey(url)??(liveStudyEnabled?liveKey(url):null)):null;
+    const activeStudyKey=(plan.reviewYouTube&&plan.useYouTubeStudyLabels&&url&&youtubeVideoKey(url))
+      ||(plan.useStudyLabels&&url?(studyKey(url)??(liveStudyEnabled?liveKey(url):null)):null);
     const studyLabelKey=activeStudyKey&&activeTabId!==null&&window.focused
       && reviewRecords?.some(row=>row.key===activeStudyKey&&row.label==='Study')?activeStudyKey:null;
     let video=null,livePlaying=false;

@@ -26,6 +26,8 @@ public static class RuleEngine {
 
     static bool Matches(RuleGroup group,ActivityContext context,IReadOnlySet<string>? essentialApplications,IReadOnlySet<string>? studyVideos) {
         bool Exempt(string address) {
+            if(studyVideos is not null && YouTubePlayback.Key(address) is {} yt
+                && studyVideos.Contains(yt) && YouTubePlayback.HasSiteScope(group))return true;
             if(studyVideos is not null && BilibiliPlayback.HasSiteScope(group)
                 && BilibiliPlayback.StudyLabelKey(address) is {} key && studyVideos.Contains(key))return true;
             bool narrow=context.NarrowBilibiliBrowseExceptions && BilibiliPlayback.HasSiteScope(group) && BilibiliPlayback.IsPlayback(address);

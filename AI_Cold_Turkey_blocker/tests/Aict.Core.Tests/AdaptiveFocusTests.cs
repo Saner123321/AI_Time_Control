@@ -64,6 +64,24 @@ namespace Aict.Core.Tests;
         Assert.AreEqual("live:123",BilibiliPlayback.StudyLabelKey("https://live.bilibili.com/blanc/123/?from=event"));
     }
 
+    [TestMethod] public async Task YouTubeStudyUsesExactVideoAndDoesNotRequireBilibili(){
+        const string address="https://www.youtube.com/watch?v=M7lc1UVf-VE&list=fixture";
+        const string label="yt:M7lc1UVf-VE";
+        Assert.AreEqual(label,YouTubePlayback.Key("https://youtu.be/M7lc1UVf-VE"));
+        Assert.IsNull(YouTubePlayback.Key("https://youtube.com.evil.test/watch?v=M7lc1UVf-VE"));
+        var clock=new Clock();
+        using var server=Open(clock,SiteRule() with {WebsiteDomains=["youtube.com"],DailyQuota=TimeSpan.FromSeconds(1)}).Server;
+        var response=await Sample(server,address,null,studyLabel:label);
+        Assert.IsTrue(response.BrowserPlan!.UseYouTubeStudyLabels);
+        clock.Uptime=1000;
+        await Sample(server,address,null);
+        Assert.AreEqual(0L,(await server.Handle(new())).Status!.Usage.Single().UsedTicks);
+        clock.Uptime=2000;
+        response=await Sample(server,address,null);
+        Assert.AreEqual(TimeSpan.FromSeconds(1).Ticks,(await server.Handle(new())).Status!.Usage.Single().UsedTicks);
+        Assert.IsTrue(response.BrowserPlan!.Groups.Any(g=>g.AllowYouTubeStudy));
+    }
+
     [TestMethod] public async Task RoomStudyLabelIsBoundToOneRoomAndExemptsOnlyItsUsage(){
         const string room="https://live.bilibili.com/123/?from=home";
         var clock=new Clock();

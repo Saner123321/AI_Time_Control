@@ -119,10 +119,16 @@ public sealed class Authority:IDisposable {
                     AllowSearchedMixed=group.Reasons.All(reason=>reason==BlockReason.QuotaExhausted)}
                 : group).ToImmutableArray()};
         }
+        bool reviewYouTube=!TrialExpired&&!state.UninstallReady&&state.Policy.Groups.Any(YouTubeReview.HasSiteScope);
+        if(reviewYouTube && state.Clock.Trusted){
+            basis=basis with {Groups=basis.Groups.Select(group=>!group.Reasons.Contains(BlockReason.ClockUntrusted)
+                && state.Policy.Groups.Any(rule=>rule.Id==group.Id && YouTubeReview.HasSiteScope(rule))
+                ? group with {AllowYouTubeStudy=true} : group).ToImmutableArray()};
+        }
         var extra=AdaptiveFocus.ExtraGroups(state,basis,TrialExpired,approved,HasRemainingBilibiliQuota(reward));
         return (extra.IsEmpty ? basis : new(basis.Groups.AddRange(extra),true)) with {
             ReviewBilibili=FocusActive,UseStudyLabels=FocusActive&&state.Clock.Trusted,
-            ReviewYouTube=!TrialExpired&&!state.UninstallReady&&state.Policy.Groups.Any(YouTubeReview.HasSiteScope)
+            ReviewYouTube=reviewYouTube,UseYouTubeStudyLabels=reviewYouTube&&state.Clock.Trusted
         };
     }
     FocusContinuationResult ConfirmContinuation(FocusContinuation request,bool foreground){
@@ -247,7 +253,7 @@ public sealed class Authority:IDisposable {
             if(known || now-started>=5000 || state.Policy.Groups.Any(RuleEngine.HasScopedQuota)){
                 Gap(!known,start,slice.Duration,reason);
                 var approved=StudyVideos();
-                if(known && FocusActive && state.Clock.Trusted){
+                if(known && state.Clock.Trusted && (FocusActive || activeBrowser?.StudyLabelKey?.StartsWith("yt:",StringComparison.Ordinal)==true)){
                     if(activeBrowser?.StudyLabelKey is {} label)approved=[..approved,label];
                     else if(activeBrowser is {FocusVersion:>=6,Video:{MarkedMixed:true} video,Url:{} address}
                         && BilibiliPlayback.StudyVideoKey(address)==video.Key && BilibiliPlayback.HasSearchSource(address))

@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="live-blanc-v52";public const string Release="0.27.6";}
+public static class ComponentVersion {public const string Revision="youtube-study-v53";public const string Release="0.27.6";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus,GetStudyViewing}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
@@ -57,7 +57,7 @@ public sealed record Request {
         ManualViewing?.ContinueFocus?.Validate();
         if(Browser?.StudyNavigation is {} studyUrl && (studyUrl.Length>512 || BilibiliPlayback.StudyVideoKey(studyUrl) is null&&YouTubeReview.NavigationKey(studyUrl) is null))throw new ArgumentException("无效的视频分类网址。");
         if(Browser is {StudyLabelKey:{} label} labeled
-            && (labeled.ActiveTabId is null || BilibiliPlayback.StudyLabelKey(labeled.Url)!=label))
+            && (labeled.ActiveTabId is null || (BilibiliPlayback.StudyLabelKey(labeled.Url)??YouTubePlayback.Key(labeled.Url))!=label))
             throw new ArgumentException("学习分类与前台视频不一致。");
         if(Browser is {StudyViewing:true} viewing && (!viewing.Focused || viewing.ActiveTabId is null
             || BilibiliPlayback.StudyVideoKey(viewing.Url) is null && !YouTubeReview.IsPlayback(viewing.Url)
@@ -112,6 +112,8 @@ public sealed record WebGroup(Guid Id,TargetMode Mode,ImmutableArray<string> Dom
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool AllowSearchedMixed {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowYouTubeStudy {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool AllowLabeledStudy {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public ImmutableArray<string> StudyVideos {get;init;}
@@ -124,8 +126,11 @@ public sealed record WebPlan(ImmutableArray<WebGroup> Groups,bool Required) {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReviewYouTube {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UseYouTubeStudyLabels {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool UseStudyLabels {get;init;}
-    public string Fingerprint=>PolicyJson.Sha256(UseStudyLabels?PolicyJson.Serialize(new{Groups,ReviewBilibili,ReviewYouTube,UseStudyLabels}):
+    public string Fingerprint=>PolicyJson.Sha256(UseYouTubeStudyLabels?PolicyJson.Serialize(new{Groups,ReviewBilibili,ReviewYouTube,UseStudyLabels,UseYouTubeStudyLabels}):
+        UseStudyLabels?PolicyJson.Serialize(new{Groups,ReviewBilibili,ReviewYouTube,UseStudyLabels}):
         ReviewYouTube?PolicyJson.Serialize(new{Groups,ReviewBilibili,ReviewYouTube}):
         ReviewBilibili?PolicyJson.Serialize(new{Groups,ReviewBilibili}):PolicyJson.Serialize(Groups));
 }

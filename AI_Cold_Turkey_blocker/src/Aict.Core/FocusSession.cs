@@ -15,6 +15,38 @@ public sealed record FocusSession(Guid Id, string Task, string? ReturnUrl, Focus
 
 public sealed record FocusLabel(string TaskKey, string VideoKey, string Page, FocusFeedback Feedback);
 
+public static class YouTubePlayback {
+    const string origin="https://www.youtube.com";
+    static readonly string[] scopeExamples=[
+        origin+"/", origin+"/watch?v=M7lc1UVf-VE", origin+"/shorts/M7lc1UVf-VE",
+        origin+"/live/M7lc1UVf-VE", origin+"/embed/M7lc1UVf-VE",
+        "https://m.youtube.com/", "https://youtube.com/", "https://youtu.be/M7lc1UVf-VE",
+        "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE"
+    ];
+
+    public static bool HasSiteScope(RuleGroup group)=>group.Enabled&&group.WebsiteMode==TargetMode.BlockSelected
+        && group.WebsiteDomains.Any(pattern=>scopeExamples.Any(url=>WebsitePattern.Matches(pattern,url)));
+
+    public static string? Key(string? address){
+        if(!Uri.TryCreate(address,UriKind.Absolute,out var uri) || uri.Scheme is not ("https" or "http"))return null;
+        if(!uri.IsDefaultPort || uri.UserInfo.Length!=0)return null;
+        var raw=uri.AbsolutePath[1..];
+        var path=(raw.EndsWith('/')?raw[..^1]:raw).Split('/');
+        var host=uri.IdnHost.TrimEnd('.');
+        string? id=null;
+        if(host=="youtu.be" && path is [var shortId])id=shortId;
+        if(host is "youtube.com" or "www.youtube.com" or "m.youtube.com"){
+            if(path is ["watch"])id=uri.Query.TrimStart('?').Split('&')
+                .FirstOrDefault(pair=>pair.StartsWith("v=",StringComparison.Ordinal))?[2..];
+            else if(path is ["shorts" or "live" or "embed", var videoId])id=videoId;
+        }
+        if((host is "youtube-nocookie.com" or "www.youtube-nocookie.com") && path is ["embed",var embedId])id=embedId;
+        if(id is null)return null;
+        id=Uri.UnescapeDataString(id);
+        return id.Length==11 && id.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_') ? "yt:"+id : null;
+    }
+}
+
 public static partial class BilibiliPlayback {
     static readonly string[] Hosts = ["www.bilibili.com", "bilibili.com", "m.bilibili.com"];
     static readonly string[] Paths = ["/video/", "/bangumi/play/", "/list/", "/medialist/play/", "/festival/"];

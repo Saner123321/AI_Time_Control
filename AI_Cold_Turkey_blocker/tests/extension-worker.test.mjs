@@ -247,7 +247,31 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
       {id:'test',frameId:0,url:activeUrl,tab:{id:1}},resolve),true));
     assert.deepEqual(await labelYouTube,{saved:true});
     assert.equal(savedRecords.length,3);
-    assert.equal((await gate(youtube)).blocked,true,'categorizing a YouTube video cannot bypass quota');
+    assert.equal((await gate(youtube)).blocked,true,'old backend has no YouTube study support');
+    const ytStudy={...ytPlan,fingerprint:'yt-study',useYouTubeStudyLabels:true,groups:[{...ytPlan.groups[0],allowYouTubeStudy:true}]};
+    await listener({ok:true,browserPlan:ytStudy});
+    assert.equal((await gate(youtube)).studyApproved,true);
+    activeUrl=youtube;
+    await listener({ok:true,browserPlan:ytStudy});
+    await pulse();
+    assert.equal(messages.at(-1).studyLabelKey,youtubeKey);
+    activeUrl=youtube.replace('M7lc1UVf-VE','0123456789A');
+    await listener({ok:true,browserPlan:ytStudy});
+    await pulse();
+    assert.equal(messages.at(-1).studyLabelKey,undefined);
+    assert.equal((await gate(activeUrl)).reviewRequired,true);
+    activeUrl='chrome-extension://test/gate.html#'+youtube;
+    await listener({ok:true,browserPlan:{...ytStudy,fingerprint:'yt-overlap',groups:[...ytStudy.groups,...ytPlan.groups]}});
+    assert.equal((await gate(youtube)).blocked,true);
+    await listener({ok:true,browserPlan:ytStudy});
+    let previousYouTube='Study';
+    for(const label of ['Mixed','Entertainment','Unknown']){
+      assert.ok((await change(previousYouTube,label,popup,youtubeKey)).saved);
+      assert.equal((await gate(youtube)).blocked,true);
+      previousYouTube=label;
+    }
+    assert.ok((await change(previousYouTube,'Study',popup,youtubeKey)).saved);
+    assert.equal((await gate(youtube)).studyApproved,true);
     await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'youtube-allowed',groups:[]}});
     assert.equal((await gate('https://youtu.be/M7lc1UVf-VE')).blocked,false);
     const lateKey='BV1234567890',lateUrl='https://www.bilibili.com/video/'+lateKey;
