@@ -28,12 +28,22 @@ public static partial class BilibiliPlayback {
         && (uri.IdnHost == "player.bilibili.com" || Hosts.Contains(uri.IdnHost)
             && Paths.Any(path => uri.AbsolutePath.StartsWith(path, StringComparison.OrdinalIgnoreCase)));
 
+    // Expand only exact room exceptions at evaluation time. Keep stored policy and globs unchanged.
+    public static IEnumerable<string> ExceptionPages(string pattern) {
+        string page=WebsitePattern.Normalize(pattern);
+        yield return page;
+        const string host="live.bilibili.com";
+        if(!page.StartsWith(host+"/",StringComparison.Ordinal) || !LiveRoomPath().IsMatch(page[host.Length..])) yield break;
+        string room=page[(page.LastIndexOf('/')+1)..];
+        yield return host+(page.StartsWith(host+"/blanc/",StringComparison.Ordinal)?"/":"/blanc/")+room;
+    }
+
     public static bool IsLiveRoom(string? address) => Uri.TryCreate(address, UriKind.Absolute, out var uri)
         && uri.Scheme=="https" && uri.IsDefaultPort && uri.UserInfo.Length==0
         && uri.IdnHost=="live.bilibili.com" && LiveRoomPath().IsMatch(uri.AbsolutePath);
 
     public static string? StudyLabelKey(string? address) => IsLiveRoom(address)
-        ? "live:" + new Uri(address!).AbsolutePath.Trim('/') : StudyVideoKey(address);
+        ? "live:" + new Uri(address!).Segments.Last().TrimEnd('/') : StudyVideoKey(address);
 
     public static bool HasSiteScope(RuleGroup group) => group.Enabled && group.WebsiteMode == TargetMode.BlockSelected
         && group.WebsiteDomains.Any(pattern => pattern.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase)
@@ -63,7 +73,7 @@ public static partial class BilibiliPlayback {
     [GeneratedRegex(@"^/(?:video/((?:BV[A-Za-z0-9]{10}|av[0-9]{1,18}))|bangumi/play/((?:ep|ss)[0-9]{1,18}))/?$", RegexOptions.CultureInvariant)]
     private static partial Regex CandidatePath();
 
-    [GeneratedRegex(@"^/[0-9]{1,18}/?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^/(?:blanc/)?[0-9]{1,18}/?$", RegexOptions.CultureInvariant)]
     private static partial Regex LiveRoomPath();
 
 }

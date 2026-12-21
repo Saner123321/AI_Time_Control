@@ -10,7 +10,7 @@
     if(!anchor)return;
     let url;
     try{url=new URL(anchor.href);}catch{return;}
-    const room=url.origin==='https://live.bilibili.com' && /^\/([0-9]{1,18})\/?$/.exec(url.pathname);
+    const room=url.origin==='https://live.bilibili.com' && /^\/(?:blanc\/)?([0-9]{1,18})\/?$/.exec(url.pathname);
     if(!room && !/^https:\/\/(?:(?:www|m)\.)?bilibili\.com$/.test(url.origin))return;
     const key=room?'live:'+room[1]:/^\/video\/(BV[A-Za-z0-9]{10})\/?$/.exec(url.pathname)?.[1];
     if(!key)return;
@@ -46,7 +46,7 @@
         playing(document.fullscreenElement, 3));
     }
     if (message?.type === 'aict-live-playback') {
-      const room = location.hostname === 'live.bilibili.com' && /^\/(\d{1,18})\/?$/.exec(location.pathname);
+      const room = location.hostname === 'live.bilibili.com' && /^\/(?:blanc\/)?(\d{1,18})\/?$/.exec(location.pathname);
       return reply(room && document.visibilityState === 'visible' && playing(document.fullscreenElement) ? room[1] : null);
     }
     if (message?.type !== 'aict-focus-snapshot') return;

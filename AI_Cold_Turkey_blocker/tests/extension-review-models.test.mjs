@@ -7,7 +7,7 @@ import {youtubeVideoKey,liveKey} from '../browser-extension/beta/rules.js';
 test('live review matches only numeric Bilibili rooms and ignores tracking',()=>{
   const rules=navigationRules({reviewBilibili:true,groups:[]},'chrome-extension://fixture/gate.html');
   const matches=url=>rules.some(r=>new RegExp(r.condition.regexFilter,'i').test(url));
-  for(const url of ['https://live.bilibili.com/123','https://live.bilibili.com/123/?from=search']){
+  for(const url of ['https://live.bilibili.com/123','https://live.bilibili.com/123/?from=search','https://live.bilibili.com/blanc/123/?from=event']){
     assert.equal(liveKey(url),'live:123');
     assert.ok(matches(url));
   }

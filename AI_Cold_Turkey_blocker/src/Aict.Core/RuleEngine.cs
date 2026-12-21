@@ -29,7 +29,7 @@ public static class RuleEngine {
             if(studyVideos is not null && BilibiliPlayback.HasSiteScope(group)
                 && BilibiliPlayback.StudyLabelKey(address) is {} key && studyVideos.Contains(key))return true;
             bool narrow=context.NarrowBilibiliBrowseExceptions && BilibiliPlayback.HasSiteScope(group) && BilibiliPlayback.IsPlayback(address);
-            return group.WebsiteExceptions.Any(pattern=>(!narrow || !BilibiliPlayback.IsBrowseWildcard(pattern)) && WebsitePattern.Matches(pattern,address));
+            return group.WebsiteExceptions.SelectMany(BilibiliPlayback.ExceptionPages).Any(pattern=>(!narrow || !BilibiliPlayback.IsBrowseWildcard(pattern)) && WebsitePattern.Matches(pattern,address));
         }
         bool app=false,site=false;
         if(context.ApplicationId is {} id && group.ApplicationMode!=TargetMode.None && !(essentialApplications?.Any(e=>string.Equals(e,id,StringComparison.OrdinalIgnoreCase)) ?? false)) {

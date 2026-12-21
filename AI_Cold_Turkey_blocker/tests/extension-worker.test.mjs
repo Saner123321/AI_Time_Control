@@ -282,7 +282,8 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     assert.ok(vote.saved);
     assert.equal((await gate('https://live.bilibili.com/123456/')).studyApproved,true);
     assert.equal((await gate('https://live.bilibili.com/234567')).reviewRequired,true);
-    activeUrl=room;
+    activeUrl='https://live.bilibili.com/blanc/123456/?from=event';
+    assert.equal((await gate(activeUrl)).studyApproved,true);
     chrome.tabs.sendMessage=async()=> '123456';
     await listener(livePlan);await pulse();
     assert.equal(messages.at(-1).studyViewing,true);

@@ -25,7 +25,7 @@ export function liveKey(address){
   try{
     const u=new URL(address);
     if(u.origin!=='https://live.bilibili.com'||u.username||u.password)return null;
-    const room=/^\/([0-9]{1,18})\/?$/.exec(u.pathname)?.[1];
+    const room=/^\/(?:blanc\/)?([0-9]{1,18})\/?$/.exec(u.pathname)?.[1];
     return room?'live:'+room:null;
   }catch{return null;}
 }

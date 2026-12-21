@@ -198,7 +198,7 @@ async function pulse(){
       const u=new URL(tabs[0]?.url || '');
       if(['http:','https:'].includes(u.protocol) && !u.username && !u.password && u.href.length<=8192){
         domain=u.hostname;u.hash='';url=u.href;
-        if(u.origin==='https://live.bilibili.com')liveRoom=/^\/(\d{1,18})\/?$/.exec(u.pathname)?.[1];
+        if(u.origin==='https://live.bilibili.com')liveRoom=/^\/(?:blanc\/)?(\d{1,18})\/?$/.exec(u.pathname)?.[1];
       }
       else if(localStudyEnabled && window.focused && u.protocol==='file:' && !u.host &&
               u.href.length<=8192 && tabs[0]?.status==='complete' && !tabs[0].pendingUrl){

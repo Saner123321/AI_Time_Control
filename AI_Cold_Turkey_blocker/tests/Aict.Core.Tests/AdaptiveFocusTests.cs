@@ -50,6 +50,20 @@ namespace Aict.Core.Tests;
 
     static FocusSession Paused(Clock clock)=>new(Guid.NewGuid(),"","https://study.invalid/",FocusMode.Intervene,null,5,clock.UtcNow.AddMinutes(5));
 
+    [TestMethod] public void LiveRoomExceptionCoversOnlySameRoomAndBlancAlias(){
+        const string host="live.bilibili.com";
+        var rule=SiteRule(always:true) with {WebsiteExceptions=[host+"/123",host+"/blanc/456"]};
+        var state=Authority.Initial(new Clock());
+        var plan=Plans.Web(state with {Policy=state.Policy with {Groups=[rule]}},true);
+        foreach(string path in new[]{"/123","/blanc/123/?from=event","/456","/blanc/456","/blanc/1234","/event/123","/blanc/123/other"}){
+            string url="https://"+host+path;
+            bool blocked=path is "/blanc/1234" or "/event/123" or "/blanc/123/other";
+            Assert.AreEqual(blocked,RuleEngine.Matches(rule,new(null,host){WebsiteUrl=url}),path);
+            Assert.AreEqual(blocked,plan.Groups.Any(g=>Plans.Denies(g,url)),path);
+        }
+        Assert.AreEqual("live:123",BilibiliPlayback.StudyLabelKey("https://live.bilibili.com/blanc/123/?from=event"));
+    }
+
     [TestMethod] public async Task RoomStudyLabelIsBoundToOneRoomAndExemptsOnlyItsUsage(){
         const string room="https://live.bilibili.com/123/?from=home";
         var clock=new Clock();

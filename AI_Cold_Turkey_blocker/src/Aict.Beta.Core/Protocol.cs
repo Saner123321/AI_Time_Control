@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Aict.Core;
 namespace Aict.Beta;
-public static class ComponentVersion {public const string Revision="live-reviews-v51";public const string Release="0.27.6";}
+public static class ComponentVersion {public const string Revision="live-blanc-v52";public const string Release="0.27.6";}
 public enum Command {Status,SubmitPolicy,CancelPending,RegisterApplication,ExportJson,ExportCsv,RequestUninstall,AgentPulse,BrowserPulse,GetActivities,ExportActivityCsv,UpdateWebsiteAnnotations,ManualViewingPulse,UpdateFocusTask,ReviewFocus,DeviceSync,RewardStatus,GetStudyViewing}
 public sealed record WebsiteAnnotationEdit(Guid GroupId,ImmutableArray<WebsiteExceptionDetail> Entries);
 public sealed record AgentSample(string? ApplicationId,bool Locked,double IdleSeconds,string? ForegroundBrowser=null,string? ApplicationName=null) {
@@ -141,7 +141,7 @@ public static class Plans {
             long bonus=reward?.BonusFor(g.Id)??0;
             var reasons=RuleEngine.ActivationReasons(s.Policy,g,s.Usage,s.Clock.Reading,telemetry,bonus);
             if(!reasons.IsEmpty) groups.Add(new(g.Id,g.WebsiteMode,g.WebsiteDomains.Select(WebsitePattern.Normalize).ToImmutableArray(),
-                g.WebsiteExceptions.Select(WebsitePattern.Normalize).ToImmutableArray(),reasons,g.Name,
+                g.WebsiteExceptions.SelectMany(BilibiliPlayback.ExceptionPages).Distinct().ToImmutableArray(),reasons,g.Name,
                 BlockExplanations.Describe(s.Policy,g,s.Usage,s.Clock.Reading,telemetry,bonus)));
         }
         return new(groups.ToImmutable(),s.Policy.Groups.Any(HasWebsiteScope));
