@@ -1,4 +1,4 @@
-import {denies, normalized, liveKey, studyKey, isSearchedVideo, youtubeVideoKey} from './rules.js';
+import {denies, matches, normalized, liveKey, studyKey, isSearchedVideo, youtubeVideoKey} from './rules.js';
 import {blockingReasons} from './reasons.js';
 import {NetworkRecovery} from './network-recovery.js';
 import {navigationRules,FAST_ALLOW_ID} from './navigation.js';
@@ -73,7 +73,35 @@ async function recordedReviews(){
   }
   return reviewRecords;
 }
+// A Google challenge is not playback. Only the single HTTPS return video
+// may explain a YouTube wildcard match in the challenge query.
+function studyChallenge(url,current){
+  if(!current.reviewYouTube||!current.useYouTubeStudyLabels||
+     !url?.startsWith('https://www.google.com/sorry/index?'))return null;
+  try{
+    const page=new URL(url);
+    const targets=page.searchParams.getAll('continue');
+    if(targets.length!==1)return null;
+    const target=new URL(targets[0]);
+    if(target.protocol!=='https:'||target.searchParams.getAll('v').length>1)return null;
+    const key=youtubeVideoKey(target.href);
+    if(!key||!reviewRecords?.some(row=>row.key===key&&row.label==='Study'))return null;
+    page.searchParams.delete('continue');
+    return {key,target:target.href,withoutReturn:page.href};
+  }catch{return null;}
+}
 function planForVisit(url,current){
+  const challenge=studyChallenge(url,current);
+  if(challenge){
+    const groups=current.groups.map(group=>{
+      if(!group.allowYouTubeStudy||group.mode!=='BlockSelected')return group;
+      // Preserve explicit Google restrictions even in the same group.
+      const domains=group.domains.filter(pattern=>!pattern.toLowerCase().includes('youtube')||
+        !matches(pattern,challenge.target)||matches(pattern,challenge.withoutReturn));
+      return domains.length===group.domains.length?group:{...group,domains};
+    });
+    return {...current,groups};
+  }
   const youtube=current.reviewYouTube&&current.useYouTubeStudyLabels&&youtubeVideoKey(url);
   if(youtube){
     if(!reviewRecords?.some(row=>row.key===youtube&&row.label==='Study'))return current;
@@ -204,6 +232,8 @@ async function pulse(){
       const u=new URL(tabs[0]?.url || '');
       if(['http:','https:'].includes(u.protocol) && !u.username && !u.password && u.href.length<=8192){
         domain=u.hostname;u.hash='';url=u.href;
+        // Keep the verification token and return link out of activity records.
+        if(studyChallenge(url,plan))url=u.origin+u.pathname;
         if(u.origin==='https://live.bilibili.com')liveRoom=/^\/(?:blanc\/)?(\d{1,18})\/?$/.exec(u.pathname)?.[1];
       }
       else if(localStudyEnabled && window.focused && u.protocol==='file:' && !u.host &&
@@ -315,7 +345,8 @@ async function changeLabel({key,previous,label}){
   try{
     await reconcileGrants(plan);
     const tabs=await chrome.tabs.query({});
-    for(const tab of tabs)if(videoKey(tab.url)===key)await protect(tab);
+    for(const tab of tabs)if(videoKey(tab.url)===key||
+      tab.url?.startsWith('https://www.google.com/sorry/index?'))await protect(tab);
     return {saved:true};
   }catch{
     applied='';checkedPlan='';requestPulse();

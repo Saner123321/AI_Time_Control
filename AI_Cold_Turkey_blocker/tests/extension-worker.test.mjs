@@ -264,10 +264,35 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     await listener({ok:true,browserPlan:{...ytStudy,fingerprint:'yt-overlap',groups:[...ytStudy.groups,...ytPlan.groups]}});
     assert.equal((await gate(youtube)).blocked,true);
     await listener({ok:true,browserPlan:ytStudy});
+    const challengePlan={...ytStudy,fingerprint:'challenge',groups:[{...ytStudy.groups[0],domains:['*youtube*']}]};
+    const challenge='https://www.google.com/sorry/index?continue=https://www.youtube.com/watch%3Fv%3DM7lc1UVf-VE&q=fixture';
+    await listener({ok:true,browserPlan:challengePlan});
+    const allowedChallenge=await gate(challenge);
+    assert.equal(allowedChallenge.blocked,false);
+    assert.equal(allowedChallenge.url,challenge);
+    assert.equal(allowedChallenge.studyApproved,false);
+    for(const bad of [challenge.replace('google.com','google.com.example'),challenge.replace('/index','/other'),
+        challenge.replace('M7lc1UVf-VE','0123456789A'),challenge.replace('youtube.com','youtube.com.example'),
+        challenge+'&continue=https://example.com',challenge.replace('&q=', '%26v%3D0123456789A&q='),
+        challenge.replace('continue=https:', 'continue=http:')]){
+      assert.equal((await gate(bad)).blocked,true,bad);
+    }
+    activeUrl=challenge;
+    await listener({ok:true,browserPlan:challengePlan,studyViewingEnabled:true});
+    await pulse();
+    assert.equal(messages.at(-1).url,'https://www.google.com/sorry/index');
+    assert.equal(messages.at(-1).studyViewing,undefined);
+    assert.equal(messages.at(-1).studyLabelKey,undefined);
+    await listener({ok:true,browserPlan:{...challengePlan,fingerprint:'google-block',
+      groups:[{...challengePlan.groups[0],domains:['*youtube*','google.com']}]}});
+    assert.equal((await gate(challenge)).blocked,true);
+    await listener({ok:true,browserPlan:challengePlan});
+    activeUrl='chrome-extension://test/gate.html#'+youtube;
     let previousYouTube='Study';
     for(const label of ['Mixed','Entertainment','Unknown']){
       assert.ok((await change(previousYouTube,label,popup,youtubeKey)).saved);
       assert.equal((await gate(youtube)).blocked,true);
+      assert.equal((await gate(challenge)).blocked,true);
       previousYouTube=label;
     }
     assert.ok((await change(previousYouTube,'Study',popup,youtubeKey)).saved);
