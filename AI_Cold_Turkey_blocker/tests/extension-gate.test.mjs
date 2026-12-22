@@ -14,6 +14,34 @@ test('permitted fallback navigation leaves immediately without painting a permis
   }finally{for(const k of keys){if(saved[k]===undefined)delete globalThis[k];else globalThis[k]=saved[k];}}
 });
 
+test('an early automatic study decision navigates without displaying the choices',async()=>{
+  const saved={};
+  const root={dataset:{state:'checking'}},target='https://www.youtube.com/watch?v=M7lc1UVf-VE';
+  const nodes=new Map();
+  let retry,replaced,calls=0;
+  const mocks={
+    document:{documentElement:root,getElementById:id=>{
+      if(!nodes.has(id))nodes.set(id,{hidden:true,replaceChildren(){}});
+      return nodes.get(id);
+    }},
+    location:{hash:'#'+target,replace:url=>replaced=url},
+    chrome:{runtime:{sendMessage:async()=>++calls===1
+      ?{known:true,reviewRequired:true,key:'yt:M7lc1UVf-VE',updating:true,review:{}}
+      :{known:true,blocked:false,studyApproved:true,url:target}}},
+    setTimeout:(f,ms)=>{if(ms===100)retry=f;return 1;},setInterval:()=>1,clearTimeout:()=>{},addEventListener:()=>{}
+  };
+  for(const [k,v] of Object.entries(mocks)){saved[k]=globalThis[k];globalThis[k]=v;}
+  try{
+    await import('../browser-extension/beta/gate.js?auto-study');
+    await new Promise(r=>setImmediate(r));
+    assert.equal(root.dataset.state,'checking');
+    retry();
+    await new Promise(r=>setImmediate(r));
+    assert.equal(replaced,target);
+    assert.equal(nodes.has('review-choices'),false);
+  }finally{for(const [k,v] of Object.entries(saved)){if(v===undefined)delete globalThis[k];else globalThis[k]=v;}}
+});
+
 test('a short-lived block returns automatically while a sustained block leaves an explicit open link',async()=>{
   const keys=['document','location','chrome','addEventListener','setInterval','setTimeout','clearTimeout','performance'];
   const saved=Object.fromEntries(keys.map(key=>[key,globalThis[key]]));

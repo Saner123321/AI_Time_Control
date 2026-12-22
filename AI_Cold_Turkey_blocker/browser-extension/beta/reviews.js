@@ -30,7 +30,7 @@ function show(row,notice){
     button.onclick=()=>save(row,value);
     el('choices').append(button);
   }
-  el('status').textContent=notice??(row?'点击新分类即保存。已结算的奖励不变。':'此处可修改本浏览器保存的 B 站和 YouTube 分类。');
+  el('status').textContent=notice??(row?(row.automatic?'模型已自动标为「学习」，点击其他分类即可纠正。':'点击新分类即保存。已结算的奖励不变。'):'此处可修改本浏览器保存的 B 站和 YouTube 分类。');
   renderList();
 }
 
@@ -43,6 +43,7 @@ async function save(row,label){
     if(result?.stale){await load(row.key,'记录已更新，请重新选择。');return;}
     if(!result?.saved)throw Error();
     row.label=label;
+    delete row.automatic;
     show(row,'已改为「'+names[label]+'」。'+(result.pending?'正在重新核对规则。':'已结算的奖励不变。'));
   }catch{el('status').textContent='未能确认保存结果，请重新打开插件查看。';}
   finally{busy=false;}
@@ -59,7 +60,7 @@ function renderList(){
     const li=document.createElement('li'),button=document.createElement('button');
     const text=document.createElement('span'),badge=document.createElement('b');
     text.textContent=title(row);
-    badge.textContent=names[row.label];
+    badge.textContent=(row.automatic?'自动 · ':'')+names[row.label];
     button.title=site(row)+' · '+row.key+' · '+title(row);
     button.setAttribute('aria-current',String(selected===row));
     button.append(text,badge);

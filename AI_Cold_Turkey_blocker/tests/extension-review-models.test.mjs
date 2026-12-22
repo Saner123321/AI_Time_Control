@@ -4,6 +4,17 @@ import {reviewReport} from '../browser-extension/beta/review-models.js';
 import {navigationRules} from '../browser-extension/beta/navigation.js';
 import {youtubeVideoKey,liveKey} from '../browser-extension/beta/rules.js';
 
+test('automatic decisions do not train the model or count as user confirmations',()=>{
+  const metadata={key:'new',title:'木星轨道与光谱'};
+  const rows=Array.from({length:8},(_,i)=>({key:String(i),automatic:true,label:'Study',
+    metadata:{title:metadata.title},predictions:{version:2,similar:'Study'}}));
+  assert.deepEqual(reviewReport(metadata,rows,rows),reviewReport(metadata,[]));
+  const corrected=rows.map(row=>({...row,automatic:false,wasAutomatic:true,label:'Mixed'}));
+  const report=reviewReport(metadata,corrected);
+  assert.equal(report.predictions.similar,'Mixed');
+  assert.equal(report.metrics.similar.total,0);
+});
+
 test('live review matches only numeric Bilibili rooms and ignores tracking',()=>{
   const rules=navigationRules({reviewBilibili:true,groups:[]},'chrome-extension://fixture/gate.html');
   const matches=url=>rules.some(r=>new RegExp(r.condition.regexFilter,'i').test(url));

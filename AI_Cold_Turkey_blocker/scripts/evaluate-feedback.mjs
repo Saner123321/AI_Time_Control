@@ -3,7 +3,8 @@ import {reviewReport,labels} from '../browser-extension/beta/review-models.js';
 
 // Read chronological feedback from stdin. Only aggregate counts leave this process.
 const input=JSON.parse(readFileSync(0,'utf8').replace(/^\uFEFF/,''));
-const rows=Array.isArray(input)?input:input.aictVideoReviews;
+const rows=(Array.isArray(input)?input:input.aictVideoReviews).filter(row=>!row.automatic)
+  .map(row=>row.wasAutomatic?{...row,atUtc:row.editedUtc}:row);
 const start=Number(process.argv[2]??0);
 if(!Number.isInteger(start)||start<0)throw Error('Invalid warm-up size');
 const platform=key=>key.startsWith('yt:')?'youtube':key.startsWith('live:')?'live':'bilibili';
@@ -17,7 +18,7 @@ for(const site of ['bilibili','youtube','live']){
     if(seen.has(row.key))continue;
     seen.add(row.key);
     const actual=labels.indexOf(row.label);
-    if(history.length>=start && actual>=0 && actual<3){
+    if(!row.wasAutomatic && history.length>=start && actual>=0 && actual<3){
       const before=performance.now();
       const transfer=site==='youtube' && row.atUtc ? rows.filter(r=>platform(r.key)==='bilibili' && r.atUtc<row.atUtc) : [];
       const {predictions:p}=reviewReport(row.metadata,history,transfer);

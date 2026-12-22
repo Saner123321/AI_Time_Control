@@ -42,7 +42,7 @@ function renderReview(key,review){
   const hints=review.metrics.tentative;
   const extra=hints?.decided ? '倾向建议历史一致 '+hints.correct+'/'+hints.decided+'。' : '';
   document.getElementById('review-note').textContent=(review.reason?review.reason+'。':'')+
-    '本机模型只统计新版明确判断的历史一致率。'+extra+'最终按你的选择处理。';
+    '模型明确判为学习时会自动进入，之后可点插件纠正。'+extra;
   if(sameVideo)return; // Keep the buttons stable while the title arrives.
   const buttons=document.getElementById('review-choices'),notice=document.getElementById('review-notice');
   buttons.replaceChildren();notice.textContent='';
@@ -78,6 +78,13 @@ async function check(){if(checking)return;checking=true;try{
   const back=document.getElementById('return-task');
   if(back){back.hidden=!s?.returnUrl || !s.blocked;if(!back.hidden)back.href=s.returnUrl;}
   if(s?.reviewRequired){
+    // Use the existing first-paint grace period for a single early metadata
+    // retry. Slow lookups never hold the controls beyond that first retry.
+    if(s.updating && !s.review.metadata?.title && reviewKey!==s.key &&
+        document.documentElement.dataset.state==='checking' && !updateTimer){
+      updateTimer=setTimeout(()=>{if(location.hash===requested)void check();},100);
+      return;
+    }
     document.getElementById('retry').hidden=true;
     renderReasons(document.getElementById('reasons'),[]);
     const live=s.key.startsWith('live:');
@@ -122,5 +129,5 @@ document.getElementById('continue-focus').onclick=async event=>{
   }catch{}
   finally{continuing=false;button.disabled=false;void check();}
 };
-addEventListener('hashchange',()=>{blockedSince=null;pauseUntilUtc=null;reviewKey=null;setVideoTitle('');document.documentElement.dataset.state='checking';document.getElementById('retry').hidden=true;document.getElementById('video-review').hidden=true;document.getElementById('continue-focus').hidden=true;clearTimeout(slow);slow=setTimeout(()=>show('waiting'),180);void check();});
+addEventListener('hashchange',()=>{blockedSince=null;pauseUntilUtc=null;reviewKey=null;clearTimeout(updateTimer);updateTimer=null;setVideoTitle('');document.documentElement.dataset.state='checking';document.getElementById('retry').hidden=true;document.getElementById('video-review').hidden=true;document.getElementById('continue-focus').hidden=true;clearTimeout(slow);slow=setTimeout(()=>show('waiting'),180);void check();});
 void check();setInterval(check,1500);

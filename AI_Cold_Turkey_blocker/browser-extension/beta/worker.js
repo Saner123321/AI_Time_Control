@@ -330,16 +330,28 @@ chrome.webNavigation?.onHistoryStateUpdated?.addListener(e=>{
   if(e.frameId!==0||!plan.reviewYouTube||!youtubeVideoKey(e.url))return;
   void chrome.tabs.get(e.tabId).then(tab=>{if(tab.url===e.url)return protect(tab);}).catch(()=>{});
 });
+// Called inside the serialized review queue. Keep automatic decisions from
+// evicting the manual examples used by the local model.
+async function saveReview(records,entry){
+  const samePool=row=>bucket(row.key)===bucket(entry.key)&&!!row.automatic===!!entry.automatic;
+  const others=records.filter(row=>row.key!==entry.key);
+  const next=[...others.filter(row=>!samePool(row)),
+    ...[...others.filter(samePool),entry].slice(entry.automatic?-200:-500)];
+  await chrome.storage.local.set({[reviewStorageKey]:next});
+  reviewRecords=next;
+}
 async function changeLabel({key,previous,label}){
   const records=await recordedReviews();
   const index=records.findIndex(row=>row.key===key);
   if(index<0 || records[index].label!==previous)return {saved:false,stale:true};
   if(previous===label)return {saved:true};
-  const next=records.slice();
   const row=records[index];
-  next[index]={...row,label,initialLabel:row.initialLabel??previous,editedUtc:new Date().toISOString()};
-  await chrome.storage.local.set({[reviewStorageKey]:next});
-  reviewRecords=next;
+  const updated={...row,label,initialLabel:row.initialLabel??previous,editedUtc:new Date().toISOString()};
+  if(row.automatic){
+    delete updated.automatic;
+    updated.wasAutomatic=true;
+  }
+  await saveReview(records,updated);
   requestPulse();
   // Old Study grants can outlive a label change even when the policy hasn't changed.
   try{
@@ -403,13 +415,13 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       const shown=reviewTabs.get(sender.tab?.id);
       if(shown?.key!==key || !shown.report)return {saved:false};
       const records=await recordedReviews();
-      if(records.some(row=>row.key===key))return {saved:true};
+      const existing=records.find(row=>row.key===key);
+      if(existing?.automatic && message.label!==existing.label)
+        return changeLabel({key,previous:existing.label,label:message.label});
+      if(existing)return {saved:true};
       const entry={key,atUtc:new Date().toISOString(),label:message.label,metadata:hint(key)??shown.metadata,
         predictions:shown.report.predictions,task:isYouTube(key)?null:focusStatus?.task||null};
-      const sameSite=row=>bucket(row.key)===bucket(key);
-      const next=[...records.filter(row=>!sameSite(row)),...[...records.filter(sameSite),entry].slice(-500)];
-      await chrome.storage.local.set({[reviewStorageKey]:next});
-      reviewRecords=next;
+      await saveReview(records,entry);
       return {saved:true};
     }).then(reply,()=>reply({saved:false}));
     return true;
@@ -424,7 +436,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     const metadata=studyReview?.key===video && studyReview.title?studyReview:hint(video);
     const records=reviewEnabled(video)?await recordedReviews():[];
     const recordIndex=records.findIndex(row=>row.key===video);
-    const previous=records[recordIndex];
+    let previous=records[recordIndex];
     if(metadata?.title && previous && metadata.source!=='link' &&
        (previous.metadata?.title!==metadata.title || previous.metadata?.source==='link')){
       const next=records.slice();
@@ -453,8 +465,21 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
           shown.report=reviewReport(metadata,records.filter(sameSite),
             isYouTube(video)?records.filter(row=>bucket(row.key)==='video'):[]);
         }
-        return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},
+        const predictions=shown.report.predictions;
+        const enabled=isYouTube(video)?plan.useYouTubeStudyLabels:plan.useStudyLabels&&(!isLive(video)||liveStudyEnabled);
+        if(enabled && predictions.similar==='Study' && !predictions.tentative){
+          const entry={key:video,atUtc:new Date().toISOString(),label:'Study',automatic:true,
+            metadata:shown.metadata,predictions,task:null};
+          try{
+            await saveReview(records,entry);
+            previous=entry;
+          }catch{
+            // If a decision cannot be saved, keep the manual controls available.
+          }
+        }
+        if(!previous)return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},
           updating:!isLive(video) && Date.now()-shown.started<5500 && (!shown.metadata?.title || shown.metadata.source==='link'),...title};
+        // Continue through the normal gate, including overlapping restrictions.
       }
     }
     const visitPlan=planForVisit(u.href,plan);

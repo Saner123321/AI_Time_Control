@@ -116,16 +116,21 @@ function classify(metadata,records){
 }
 
 export function predictFromFeedback(metadata,records){
-  return classify(metadata,records).label;
+  return classify(metadata,records.filter(row=>!row.automatic)).label;
 }
 
 export function reviewReport(metadata,records,transferRecords=[]){
+  // Predictions are not ground truth. Corrections rejoin training, but their
+  // selective feedback must not skew the displayed historical accuracy.
+  records=records.filter(row=>!row.automatic);
+  transferRecords=transferRecords.filter(row=>!row.automatic);
   let result=classify(metadata,records);
   // Only suggest cross-site matches for sparse histories. Never merge evaluation cohorts.
   if(result.label==='Unknown' && metadata?.title && transferRecords.length && records.length<50){
     const fallback=classify(metadata,[...transferRecords,...records]);
     if(fallback.label!=='Unknown')result={...fallback,tentative:true,reason:'参考其他站点的本机标注'};
   }
+  records=records.filter(row=>!row.wasAutomatic);
   const metrics=model=>{
     const evaluated=records.filter(row=>categories.includes(row.label) &&
       (model==='rules'||row.predictions?.version===2));
