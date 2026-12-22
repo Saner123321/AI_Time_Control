@@ -20,6 +20,11 @@ function finishContinuation(accepted){
   clearTimeout(timer);reply({accepted});
 }
 const reviewTabs=new Map();
+// One short, bounded review window per previously unclassified video,
+// shared across tabs and tracking-parameter variants.
+const REVIEW_WINDOW_MS=5500;
+const reviewWindows=new Map(), previewTabs=new Map();
+let previewTimer;
 const reviewStorageKey='aictVideoReviews';
 const hints=new Map(),lookups=new Map();
 function remember(info){
@@ -121,6 +126,132 @@ function reviewRequired(url,current){
   const key=videoKey(url);
   return reviewEnabled(key,current)&&!reviewRecords?.some(row=>row.key===key);
 }
+function studyLabelsEnabled(key,current){
+  return isYouTube(key)?current.useYouTubeStudyLabels:
+    current.useStudyLabels&&(!isLive(key)||liveStudyEnabled);
+}
+function previewPlan(url,current){
+  const key=videoKey(url);
+  if(!reviewRequired(url,current)||!studyLabelsEnabled(key,current))return null;
+  const groups=current.groups.filter(group=>isYouTube(key)?!group.allowYouTubeStudy:!group.allowLabeledStudy);
+  const candidate={...current,groups};
+  return denies(candidate,url)?null:candidate;
+}
+function previewActive(url,current){
+  const window=reviewWindows.get(videoKey(url));
+  return !!window && !window.finished && Date.now()<window.deadline && !!previewPlan(url,current);
+}
+function beginPreview(url,tabId){
+  if(!previewPlan(url,plan))return false;
+  const key=videoKey(url);
+  if(!reviewWindows.has(key)){
+    // Keep completed reviews long enough to avoid a new grace period on
+    // repeated visits. Bound the cache without expiring in-flight grants.
+    if(reviewWindows.size>=2000){
+      const old=[...reviewWindows].find(([oldKey,window])=>window.finished &&
+        ![...previewTabs.values()].some(review=>review.key===oldKey));
+      if(!old)return false;
+      reviewWindows.delete(old[0]);
+    }
+    reviewWindows.set(key,{deadline:Date.now()+REVIEW_WINDOW_MS,finished:false});
+  }
+  if(!previewActive(url,plan))return false;
+  const id=tabId+'|'+key;
+  if(previewTabs.get(id)?.url!==url){
+    previewTabs.set(id,{tabId,key,url});
+    if(!isYouTube(key)&&!isLive(key))scheduleLookup(key);
+    requestPulse();
+  }
+  schedulePreviewCheck();
+  return true;
+}
+function schedulePreviewCheck(){
+  if(previewTimer!==undefined || !previewTabs.size)return;
+  previewTimer=setTimeout(async()=>{
+    try{await checkPreviews();}catch(error){console.error(error);}
+    finally{previewTimer=undefined;schedulePreviewCheck();}
+  },250);
+}
+function currentMetadata(key){
+  return studyReview?.key===key&&studyReview.title?studyReview:hint(key);
+}
+function reportFor(key,metadata,records){
+  return reviewReport(metadata,records.filter(row=>bucket(row.key)===bucket(key)),
+    isYouTube(key)?records.filter(row=>bucket(row.key)==='video'):[]);
+}
+async function saveAutomaticStudy(key,metadata,report,records){
+  if(report.predictions.similar!=='Study'||report.predictions.tentative)return null;
+  const entry={key,atUtc:new Date().toISOString(),label:'Study',automatic:true,
+    metadata,predictions:report.predictions,task:null};
+  await saveReview(records,entry);
+  return entry;
+}
+async function readPageMetadata(tab,review){
+  try{
+    const info=await Promise.race([
+      chrome.tabs.sendMessage(tab.id,{type:'aict-review-metadata'},{frameId:0}),
+      new Promise(resolve=>setTimeout(()=>resolve(null),180))
+    ]);
+    if(!info||videoKey(info.address)!==review.key||videoKey(info.canonical)!==review.key||
+        (info.ogUrl && videoKey(info.ogUrl)!==review.key) ||
+        typeof info.title!=='string'||!info.title.trim())return null;
+    return {key:review.key,title:info.title.slice(0,250),
+      tags:Array.isArray(info.tags)?info.tags.filter(tag=>typeof tag==='string').slice(0,20).map(tag=>tag.slice(0,60)):[],
+      source:'page',baseline:'Unknown'};
+  }catch{return null;}
+}
+async function checkPreviews(){
+  const samples=await Promise.all([...previewTabs].map(async ([id,review])=>{
+    const tab=await chrome.tabs.get(review.tabId).catch(()=>null);
+    const expired=Date.now()>=reviewWindows.get(review.key)?.deadline;
+    const known=currentMetadata(review.key);
+    const metadata=!expired&&tab&&videoKey(tab.url)===review.key&&(!known?.title||known.source==='link')
+      ?await readPageMetadata(tab,review):null;
+    return {id,review,tab,metadata};
+  }));
+  await serial(async()=>{
+    const affected=[];
+    const finished=[];
+    for(const {id,review,tab,metadata} of samples){
+      if(previewTabs.get(id)!==review)continue;
+      if(metadata && (!currentMetadata(review.key)||currentMetadata(review.key).source==='link'))remember(metadata);
+      const key=review.key, window=reviewWindows.get(key);
+      const records=await recordedReviews();
+      const existing=records.find(row=>row.key===key);
+      const info=currentMetadata(key);
+      const expired=!window || Date.now()>=window.deadline;
+      if(window && !window.finished && !existing && port && applied && studyLabelsEnabled(key,plan)){
+        // A link title can immediately confirm Study. Other decisions wait
+        // for actual page/public metadata or the short review deadline.
+        if(tab && videoKey(tab.url)===key && info?.title){
+          if(window.metadata!==info || window.records!==records){
+            window.metadata=info;window.records=records;
+            window.report=reportFor(key,info,records);
+          }
+          const report=window.report;
+          if(await saveAutomaticStudy(key,info,report,records).catch(()=>null))window.finished=true;
+          else if(info.source!=='link')window.finished=true;
+        }
+      }
+      if(window && (expired || existing || !previewPlan(review.url,plan)))window.finished=true;
+      if(window?.finished||expired){
+        if(window){
+          delete window.metadata;delete window.records;delete window.report;
+        }
+        finished.push([id,review]);
+        if(tab&&videoKey(tab.url)===key)affected.push(tab);
+      }
+    }
+    if(!finished.length)return;
+    await reconcileGrants(plan);
+    for(const tab of affected){
+      if(reviewRequired(tab.url,plan)||denies(planForVisit(tab.url,plan),tab.url))
+        await redirectToGate(tab);
+    }
+    for(const [id,review] of finished)if(previewTabs.get(id)===review)previewTabs.delete(id);
+    requestPulse();
+  });
+}
 function videoTitleFor(metadata){
   const value=metadata?.title;
   const title=typeof value==='string'?value.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,250):'';
@@ -153,12 +284,22 @@ async function reconcileGrants(next){
   const actual=await chrome.declarativeNetRequest.getSessionRules();
   const retained=new Set();
   for(const [key,grant] of grants){
-    if(next && !denies(planForVisit(grant.url,next),grant.url) && !reviewRequired(grant.url,next)
-        && actual.some(rule=>rule.id===grant.id))retained.add(grant.id);
+    const allowed=next && (!denies(planForVisit(grant.url,next),grant.url) && !reviewRequired(grant.url,next)
+      || previewActive(grant.url,next));
+    if(allowed && actual.some(rule=>rule.id===grant.id))retained.add(grant.id);
     else grants.delete(key);
   }
   const remove=actual.filter(rule=>!retained.has(rule.id)).map(rule=>rule.id);
   if(remove.length)await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:remove});
+}
+async function grantVisit(tabId,url,preview=false){
+    const key=tabId+'|'+url;if(grants.has(key))return;
+    const remove=[];if(grants.size>=256){const [k,grant]=grants.entries().next().value;grants.delete(k);remove.push(grant.id);}
+    // Policy checks ignore fragments, but Chromium includes them when matching navigation rules.
+    const id=nextGrant++;const rule={id,priority:2000,action:{type:'allow'},condition:{tabIds:[tabId],regexFilter:'^'+url.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:#.*)?$',isUrlFilterCaseSensitive:true,resourceTypes:preview?['main_frame']:['main_frame','sub_frame']}};
+    await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:remove,addRules:[rule]});
+    const readback=await chrome.declarativeNetRequest.getSessionRules();if(!readback.some(r=>normalized([r])===normalized([rule])))throw Error('页面放行规则读回失败');
+    grants.set(key,{id,url});
 }
 async function init(){
   const saved=await chrome.storage.local.get('profileId');profileId=saved.profileId || crypto.randomUUID().replaceAll('-','');
@@ -185,8 +326,8 @@ function connect(){
         focusStatus=response.focus??null;
         studyCheckKey=response.studyCheckKey??null;
         studyReview=response.studyReview??null;
+        if(studyReview?.title)remember(studyReview);
         if(studyReview?.title && !isYouTube(studyReview.key)){
-          remember(studyReview);
           if(reviewRecords?.some(row=>row.key===studyReview.key &&
               (!row.metadata?.title||row.metadata.source==='link')))
             void fillMissing({[studyReview.key]:studyReview}).catch(()=>{});
@@ -248,6 +389,11 @@ async function pulse(){
         else if(focusStatus&&studyKey(target.href))studyNavigation=target.origin+target.pathname;
       }
     }catch{}
+    if(url && reviewRequired(url,plan)){
+      const key=videoKey(url);
+      if(isYouTube(key))studyNavigation='https://www.youtube.com/watch?v='+key.slice(3);
+      else if(studyKey(url))studyNavigation=new URL(url).origin+new URL(url).pathname;
+    }
     const activeTabId=Number.isInteger(tabs[0]?.id)?tabs[0].id:null;
     const activeStudyKey=(plan.reviewYouTube&&plan.useYouTubeStudyLabels&&url&&youtubeVideoKey(url))
       ||(plan.useStudyLabels&&url?(studyKey(url)??(liveStudyEnabled?liveKey(url):null)):null);
@@ -300,16 +446,21 @@ async function protect(tab){
     if(!port||!applied||!denies(planForVisit(u.href,plan),u.href)&&!reviewRequired(u.href,plan))return;
     const latest=await chrome.tabs.get(tab.id);
     if(!port||!applied||latest.url!==tab.url||latest.pendingUrl&&latest.pendingUrl!==latest.url)return;
+    if(beginPreview(u.href,tab.id))return;
     const visitPlan=planForVisit(u.href,plan);
     const denied=denies(visitPlan,u.href);
     if(!denied&&!reviewRequired(u.href,plan))return;
     if(denied)attemptedDomain=u.hostname;
-    const page='gate.html#'+u.href;
-    if(redirecting.get(tab.id)===u.href)return;
-    redirecting.set(tab.id,u.href);
-    try{await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL(page)});}
-    finally{if(redirecting.get(tab.id)===u.href)redirecting.delete(tab.id);}
+    await redirectToGate(tab);
   }catch{}
+}
+async function redirectToGate(tab){
+  const latest=await chrome.tabs.get(tab.id).catch(()=>null);
+  if(!latest||latest.url!==tab.url||latest.pendingUrl&&latest.pendingUrl!==latest.url)return;
+  if(redirecting.get(tab.id)===tab.url)return;
+  redirecting.set(tab.id,tab.url);
+  try{await chrome.tabs.update(tab.id,{url:chrome.runtime.getURL('gate.html#'+tab.url)});}
+  finally{if(redirecting.get(tab.id)===tab.url)redirecting.delete(tab.id);}
 }
 async function blockExistingTabs(){for(const tab of await chrome.tabs.query({}))await protect(tab);}
 let tabCheck;
@@ -327,7 +478,7 @@ chrome.tabs.onActivated?.addListener(requestPulse);
 chrome.webNavigation?.onErrorOccurred.addListener(e=>{recovery.error(e);requestPulse();});
 chrome.webNavigation?.onCompleted.addListener(e=>{if(e.frameId===0)recovery.forget(e.tabId);});
 chrome.webNavigation?.onHistoryStateUpdated?.addListener(e=>{
-  if(e.frameId!==0||!plan.reviewYouTube||!youtubeVideoKey(e.url))return;
+  if(e.frameId!==0||!reviewEnabled(videoKey(e.url)))return;
   void chrome.tabs.get(e.tabId).then(tab=>{if(tab.url===e.url)return protect(tab);}).catch(()=>{});
 });
 // Called inside the serialized review queue. Keep automatic decisions from
@@ -432,8 +583,12 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     const u=new URL(message.url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>8192)throw Error('网址格式无效');
     const target=u.href;u.hash='';
     if(!port||!applied)return {known:false};
+    if(message.preview===true && beginPreview(target,sender.tab.id)){
+      await grantVisit(sender.tab.id,u.href,true);
+      return {known:true,blocked:false,url:target,preview:true};
+    }
     const video=videoKey(u.href);
-    const metadata=studyReview?.key===video && studyReview.title?studyReview:hint(video);
+    const metadata=currentMetadata(video);
     const records=reviewEnabled(video)?await recordedReviews():[];
     const recordIndex=records.findIndex(row=>row.key===video);
     let previous=records[recordIndex];
@@ -461,22 +616,10 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
         if(!shown.report || (metadata?.title && (!shown.metadata?.title || shown.metadata.source && !metadata.source ||
             shown.metadata.source==='link' && metadata.source!=='link'))){
           shown.metadata=metadata;
-          const sameSite=row=>bucket(row.key)===bucket(video);
-          shown.report=reviewReport(metadata,records.filter(sameSite),
-            isYouTube(video)?records.filter(row=>bucket(row.key)==='video'):[]);
+          shown.report=reportFor(video,metadata,records);
         }
-        const predictions=shown.report.predictions;
-        const enabled=isYouTube(video)?plan.useYouTubeStudyLabels:plan.useStudyLabels&&(!isLive(video)||liveStudyEnabled);
-        if(enabled && predictions.similar==='Study' && !predictions.tentative){
-          const entry={key:video,atUtc:new Date().toISOString(),label:'Study',automatic:true,
-            metadata:shown.metadata,predictions,task:null};
-          try{
-            await saveReview(records,entry);
-            previous=entry;
-          }catch{
-            // If a decision cannot be saved, keep the manual controls available.
-          }
-        }
+        if(studyLabelsEnabled(video,plan))
+          previous=await saveAutomaticStudy(video,shown.metadata,shown.report,records).catch(()=>null);
         if(!previous)return {known:true,reviewRequired:true,key:video,review:{...shown.report,metadata:shown.metadata},
           updating:!isLive(video) && Date.now()-shown.started<5500 && (!shown.metadata?.title || shown.metadata.source==='link'),...title};
         // Continue through the normal gate, including overlapping restrictions.
@@ -491,13 +634,8 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     const labeledException=visitPlan!==plan&&denies(plan,u.href);
     const searchedMixedApproved=labeledException&&previous?.label==='Mixed';
     const studyApproved=!!video&&(plan.groups.some(g=>g.studyVideos?.includes(video))||labeledException&&previous?.label==='Study');
-    const key=sender.tab.id+'|'+u.href;if(grants.has(key))return {known:true,blocked:false,url:target,studyApproved,searchedMixedApproved};
-    const remove=[];if(grants.size>=256){const [k,grant]=grants.entries().next().value;grants.delete(k);remove.push(grant.id);}
-    // Policy checks ignore fragments, but Chromium includes them when matching navigation rules.
-    const id=nextGrant++;const rule={id,priority:2000,action:{type:'allow'},condition:{tabIds:[sender.tab.id],regexFilter:'^'+u.href.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:#.*)?$',isUrlFilterCaseSensitive:true,resourceTypes:['main_frame','sub_frame']}};
-    await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:remove,addRules:[rule]});
-    const readback=await chrome.declarativeNetRequest.getSessionRules();if(!readback.some(r=>normalized([r])===normalized([rule])))throw Error('页面放行规则读回失败');
-    grants.set(key,{id,url:u.href});return {known:true,blocked:false,url:target,studyApproved,searchedMixedApproved};
+    await grantVisit(sender.tab.id,u.href);
+    return {known:true,blocked:false,url:target,studyApproved,searchedMixedApproved};
   }).then(reply,e=>{applied='';console.error(e);reply({known:false});});return true;
 });
 chrome.alarms.create('bridge-retry',{periodInMinutes:0.5});chrome.alarms.onAlarm.addListener(()=>{connect();void pulse();});

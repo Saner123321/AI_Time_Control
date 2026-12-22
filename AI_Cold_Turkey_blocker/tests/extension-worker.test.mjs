@@ -25,10 +25,10 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
   const saved={chrome:globalThis.chrome,setInterval:globalThis.setInterval,setTimeout:globalThis.setTimeout};
   let listener,pulse,statusListener,fail=false,session=[],writes=0,supported=()=>true;const messages=[];let scans=0,checks=0,scanWait;
   let activeUrl='https://example.com/',pendingUrl;
-  const sweeps=[],redirects=[];
+  const sweeps=[],redirects=[],previewChecks=[];
   let installed=buildRules({groups:[{mode:'BlockSelected',domains:['example.com'],exceptions:[]}]});
   const port={onMessage:{addListener:f=>listener=async r=>{await f(r);await new Promise(resolve=>setImmediate(resolve));}},onDisconnect:{addListener:()=>{}},postMessage:m=>messages.push(m)};
-  globalThis.setInterval=f=>{pulse=f;return 1;};globalThis.setTimeout=(f,ms)=>{if(ms===600)sweeps.push(f);return 1;};
+  globalThis.setInterval=f=>{pulse=f;return 1;};globalThis.setTimeout=(f,ms)=>{if(ms===600)sweeps.push(f);if(ms===250)previewChecks.push(f);return 1;};
   globalThis.chrome={storage:{local:{get:async()=>({profileId:'1'.repeat(32)}),set:async()=>{}}},runtime:{connectNative:()=>port,getURL:p=>'chrome-extension://test/'+p,onMessage:{addListener:f=>statusListener=f}},windows:{getLastFocused:async()=>({focused:true})},tabs:{query:async options=>{if(!options?.active){scans++;await scanWait;}return [{id:1,url:activeUrl}];},update:async()=>{},onUpdated:{addListener:()=>{}},create:async()=>{}},idle:{queryState:async()=>'active'},declarativeNetRequest:{isRegexSupported:async({regex})=>{checks++;return {isSupported:supported(regex)};},getSessionRules:async()=>structuredClone(session),updateSessionRules:async({addRules=[],removeRuleIds=[]})=>{session=[...session.filter(r=>!removeRuleIds.includes(r.id)),...structuredClone(addRules)];},getDynamicRules:async()=>structuredClone(installed),updateDynamicRules:async({addRules=[],removeRuleIds=[]})=>{writes++;if(fail)throw Error('simulated browser update failure');assert.ok(addRules.every(r=>r.condition.requestDomains===undefined || r.condition.requestDomains.length>0));installed=[...installed.filter(r=>!removeRuleIds.includes(r.id)),...structuredClone(addRules)];}},action:{setBadgeText:async()=>{},onClicked:{addListener:()=>{}}},alarms:{create:()=>{},onAlarm:{addListener:()=>{}}}};
   chrome.tabs.get=async()=>({id:1,url:activeUrl,pendingUrl});
   chrome.tabs.update=async(id,update)=>redirects.push([id,update.url]);
@@ -387,6 +387,99 @@ test('actual worker clears previous blocks, confirms readback, and never acknowl
     await listener({ok:true,browserPlan:ytStudy,studyReview:{key:autoYtKey,title:'Calculus lecture',baseline:'Study'}});
     assert.equal((await gate(autoYt)).studyApproved,true,'late metadata releases without a click');
     assert.equal(savedRecords.find(row=>row.key===autoYtKey).automatic,true);
+    // First navigation is granted immediately. The video page supplies its
+    // own title after loading, and only a confirmed Study result survives.
+    const postKey='BV5555555555',postUrl='https://www.bilibili.com/video/'+postKey;
+    const postPlan={ok:true,browserPlan:labeledPlan,studyViewingEnabled:true};
+    const preview=url=>new Promise(resolve=>statusListener({type:'gate',url,preview:true},
+      {url:'chrome-extension://test/gate.html#'+url,tab:{id:1}},resolve));
+    const tickPreview=async()=>{assert.ok(previewChecks.length);await previewChecks.shift()();};
+    chrome.tabs.get=async()=>({id:1,url:activeUrl,pendingUrl,status:'complete'});
+    await listener(postPlan);
+    const originalRedirects=redirects.length;
+    activeUrl='chrome-extension://test/gate.html#'+postUrl;
+    const allowed=await preview(postUrl);
+    assert.equal(allowed.preview,true);
+    assert.equal(allowed.blocked,false);
+    assert.equal(savedRecords.some(row=>row.key===postKey),false);
+    const postGrant=session.find(rule=>new RegExp(rule.condition.regexFilter).test(postUrl));
+    assert.deepEqual(postGrant.condition.resourceTypes,['main_frame']);
+    activeUrl=postUrl;
+    chrome.tabs.sendMessage=async(_tab,msg)=>msg.type==='aict-review-metadata'
+      ?{address:postUrl,canonical:postUrl,title:'案例分享 教程',tags:['案例分享']}
+      :msg.type==='aict-study-playback';
+    await listener(postPlan);await pulse();
+    assert.equal(messages.at(-1).studyViewing,undefined,'no reward before classification');
+    await tickPreview();
+    assert.equal(redirects.length,originalRedirects,'confirmed study never leaves the video page');
+    assert.equal(savedRecords.find(row=>row.key===postKey).automatic,true);
+    assert.ok(session.some(rule=>rule.id===postGrant.id));
+    await listener(postPlan);await pulse();
+    assert.equal(messages.at(-1).studyViewing,true);
+
+    const funKey='BV6666666666',funUrl='https://www.bilibili.com/video/'+funKey;
+    activeUrl='chrome-extension://test/gate.html#'+funUrl;
+    assert.equal((await preview(funUrl)).preview,true);
+    const funGrant=session.find(rule=>new RegExp(rule.condition.regexFilter).test(funUrl));
+    activeUrl=funUrl;
+    chrome.tabs.sendMessage=async(_tab,msg)=>msg.type==='aict-review-metadata'
+      ?{address:funUrl,canonical:funUrl,title:'搞笑鬼畜恶搞段子',tags:['整活']}:null;
+    await tickPreview();
+    assert.equal(redirects.at(-1)[1],'chrome-extension://test/gate.html#'+funUrl);
+    assert.ok(!session.some(rule=>rule.id===funGrant.id));
+    activeUrl='chrome-extension://test/gate.html#'+funUrl;
+    assert.equal((await preview(funUrl)).reviewRequired,true);
+    assert.equal(savedRecords.some(row=>row.key===funKey),false);
+    assert.equal((await preview(funUrl+'?tracking=1')).reviewRequired,true,'refresh cannot restart the grace period');
+
+    const timedKey='yt:55555555555',timedUrl='https://www.youtube.com/watch?v=55555555555';
+    await listener({ok:true,browserPlan:ytStudy,studyViewingEnabled:true});
+    activeUrl='chrome-extension://test/gate.html#'+timedUrl;
+    assert.equal((await preview(timedUrl)).preview,true);
+    const timedGrant=session.find(rule=>new RegExp(rule.condition.regexFilter).test(timedUrl));
+    activeUrl=timedUrl;
+    chrome.tabs.sendMessage=async()=>null;
+    await tickPreview();
+    chrome.tabs.sendMessage=async()=>({address:timedUrl,canonical:'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+      title:'Excel tutorial',tags:['lecture']});
+    await tickPreview();
+    assert.equal(savedRecords.some(row=>row.key===timedKey),false,'stale canonical metadata cannot classify a new video');
+    const beforeExpiry=redirects.length;
+    const originalNow=Date.now;
+    Date.now=()=>originalNow()+6000;
+    try{await tickPreview();}finally{Date.now=originalNow;}
+    assert.equal(redirects.length,beforeExpiry+1);
+    assert.ok(!session.some(rule=>rule.id===timedGrant.id));
+    activeUrl='chrome-extension://test/gate.html#'+timedUrl;
+    assert.equal((await preview(timedUrl)).reviewRequired,true);
+    const postYtKey='yt:77777777777',postYtUrl='https://www.youtube.com/watch?v=77777777777';
+    activeUrl='chrome-extension://test/gate.html#'+postYtUrl;
+    assert.equal((await preview(postYtUrl)).preview,true);
+    activeUrl=postYtUrl;
+    chrome.tabs.sendMessage=async()=>null;
+    await listener({ok:true,browserPlan:ytStudy,studyViewingEnabled:true,
+      studyReview:{key:postYtKey,title:'Excel tutorial',baseline:'Study'}});
+    await pulse();
+    assert.equal(messages.at(-1).studyNavigation,postYtUrl);
+    assert.equal(messages.at(-1).studyViewing,undefined);
+    const beforeYouTube=redirects.length;
+    await tickPreview();
+    assert.equal(redirects.length,beforeYouTube);
+    assert.equal(savedRecords.find(row=>row.key===postYtKey).label,'Study');
+    const abandoned='https://www.youtube.com/watch?v=33333333333';
+    activeUrl='chrome-extension://test/gate.html#'+abandoned;
+    assert.equal((await preview(abandoned)).preview,true);
+    const abandonedGrant=session.find(rule=>new RegExp(rule.condition.regexFilter).test(abandoned));
+    activeUrl='https://example.com/lesson';
+    const beforeLeaving=redirects.length;
+    Date.now=()=>originalNow()+6000;
+    try{await tickPreview();}finally{Date.now=originalNow;}
+    assert.equal(redirects.length,beforeLeaving,'expiry never redirects an unrelated page');
+    assert.ok(!session.some(rule=>rule.id===abandonedGrant.id),'abandoned video permission expires');
+    const hardUrl='https://www.youtube.com/watch?v=44444444444';
+    await listener({ok:true,browserPlan:{...ytStudy,fingerprint:'preview-hard',
+      groups:[...ytStudy.groups,...ytPlan.groups]}});
+    assert.equal((await preview(hardUrl)).preview,undefined,'independent blocking rule still applies');
     supported=regex=>!regex.includes('youtube')&&!regex.includes('youtu');
     await listener({ok:true,browserPlan:{...ytPlan,fingerprint:'optional-review-regex',groups:[{mode:'BlockSelected',domains:['example.com'],exceptions:[]}]}});
     await pulse();

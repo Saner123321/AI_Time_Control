@@ -67,7 +67,7 @@ function renderReview(key,review){
 async function check(){if(checking)return;checking=true;try{
   const requested=location.hash,u=new URL(requested.slice(1));if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('仅支持 HTTP(S) 网址');
   document.getElementById('target').textContent=u.hostname+u.pathname;
-  const s=await chrome.runtime.sendMessage({type:'gate',url:u.href});
+  const s=await chrome.runtime.sendMessage({type:'gate',url:u.href,preview:true});
   if(location.hash!==requested)return;
   if(typeof s?.videoTitle==='string'&&s.videoTitle)setVideoTitle(s.videoTitle);
   pauseUntilUtc=s?.known && s.blocked ? s.pauseUntilUtc??null : null;
@@ -116,7 +116,7 @@ async function check(){if(checking)return;checking=true;try{
     show('blocked');return;
   }
   const retry=document.getElementById('retry');retry.href=s.url;retry.hidden=false;
-  if(blockedSince===null||performance.now()-blockedSince<=QUICK_RELEASE_MS||s.studyApproved||s.searchedMixedApproved){show('checking');location.replace(s.url);return;}
+  if(blockedSince===null||performance.now()-blockedSince<=QUICK_RELEASE_MS||s.preview||s.studyApproved||s.searchedMixedApproved){show('checking');location.replace(s.url);return;}
   document.getElementById('heading').textContent='当前页面已允许访问';document.getElementById('state').textContent='当前规则允许访问。';show('released');
 }catch{document.getElementById('state').textContent='无法确认网址。请在专注计划中查看浏览器组件状态。';show('waiting');}finally{checking=false;}}
 document.getElementById('continue-focus').onclick=async event=>{

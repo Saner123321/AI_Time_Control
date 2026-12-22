@@ -38,6 +38,20 @@
   addEventListener('play', event => pausePreview(event.target), true);
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'aict-review-metadata') {
+      const ogUrl=metadata('meta[property="og:url"]');
+      const canonical = document.querySelector('link[rel="canonical"]')?.href || ogUrl;
+      if(!canonical)return reply(null);
+      let address;
+      try { address = new URL(canonical,location.href).href; } catch { return reply(null); }
+      // The worker verifies that both the current address and canonical
+      // address identify the requested video before accepting its metadata.
+      const title = text(metadata('meta[property="og:title"]') ||
+        (document.readyState==='complete'?document.title:''),250);
+      const tags = text(metadata('meta[name="keywords"]'),800)
+        .split(/[,，]/).map(tag=>text(tag,60)).filter(Boolean).slice(0,20);
+      return reply({address:location.href,canonical:address,ogUrl,title,tags});
+    }
     if (message?.type === 'aict-study-playback') {
       const address = new URL(location.href);
       address.hash = '';
