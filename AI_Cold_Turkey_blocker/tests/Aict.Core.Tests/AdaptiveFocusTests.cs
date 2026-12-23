@@ -23,12 +23,12 @@ namespace Aict.Core.Tests;
 
     static (Authority Server,string Database) Open(Clock clock,RuleGroup rule,FocusSession? legacy=null,
         Func<string,CancellationToken,Task<VideoStudyMetadata?>>? studyLookup=null,
-        Func<string,CancellationToken,Task<VideoStudyMetadata?>>? youtubeLookup=null) {
+        Func<string,CancellationToken,Task<VideoStudyMetadata?>>? youtubeLookup=null,bool taskDeviationPromptsEnabled=false) {
         string dir = Path.Combine(Environment.GetEnvironmentVariable("AICT_TEST_ROOT") ?? Path.GetTempPath(),"focus-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir,"engine.sqlite");
         var state = Authority.Initial(clock) with {Policy=new() {Groups=[rule],ChangeDelay=TimeSpan.Zero},Focus=legacy};
-        return (new(StateRepository.CreateNew(file,state),clock,[],studyLookup:studyLookup,youtubeLookup:youtubeLookup),file);
+        return (new(StateRepository.CreateNew(file,state),clock,[],studyLookup:studyLookup,youtubeLookup:youtubeLookup,taskDeviationPromptsEnabled:taskDeviationPromptsEnabled),file);
     }
 
     static async Task<FocusStatus> SetTask(Authority server, string task="查 Excel XLOOKUP") {
@@ -113,7 +113,7 @@ namespace Aict.Core.Tests;
         using var hard=Open(clock,SiteRule(true)).Server;
         var blocked=await Sample(hard,Url(Second),null,studyLabel:Second);
         Assert.IsTrue(blocked.BrowserPlan!.Groups.Any(g=>Plans.Denies(g,Url(Second))&&g.AllowLabeledStudy));
-        using var paused=Open(clock,SiteRule(),Paused(clock)).Server;
+        using var paused=Open(clock,SiteRule(),Paused(clock),taskDeviationPromptsEnabled:true).Server;
         var checkpoint=await Sample(paused,Url(Second),null,studyLabel:Second);
         Assert.IsTrue(checkpoint.BrowserPlan!.Groups.Any(g=>g.ContinuePauseUntilUtc is not null&&g.AllowLabeledStudy));
         var stale=await server.Handle(new(){Command=Command.BrowserPulse,
@@ -159,7 +159,7 @@ namespace Aict.Core.Tests;
 
     [TestMethod] public async Task ContinueClearsOnlyTheAdaptivePauseAndPlaybackStillConsumesQuota(){
         var clock=new Clock();
-        var (server,_)=Open(clock,SiteRule() with {DailyQuota=TimeSpan.FromSeconds(2)},Paused(clock));
+        var (server,_)=Open(clock,SiteRule() with {DailyQuota=TimeSpan.FromSeconds(2)},Paused(clock),taskDeviationPromptsEnabled:true);
         using var owned=server;
         await server.Handle(new(){Command=Command.AgentPulse,Agent=new(null,false,0,"Edge")},true);
         var ticket=Plans.ContinuationFor((await server.Desired()).Web,Url(Second));
@@ -184,7 +184,7 @@ namespace Aict.Core.Tests;
             var clock=new Clock();
             var pause=Paused(clock);
             var rule=SiteRule() with {DailyQuota=limit,AlwaysBlock=limit!=TimeSpan.Zero};
-            var (server,_)=Open(clock,rule,pause);
+            var (server,_)=Open(clock,rule,pause,taskDeviationPromptsEnabled:true);
             using var owned=server;
             await server.Handle(new(){Command=Command.AgentPulse,Agent=new(null,false,0,"Edge")},true);
             var request=new Request{Command=Command.BrowserPulse,Browser=new("Edge",Profile,"",true,false,null){
@@ -198,7 +198,7 @@ namespace Aict.Core.Tests;
 
     [TestMethod] public async Task OneConfirmationAppliesWhileTheSameVideoContinues(){
         var clock=new Clock();
-        var (server,_)=Open(clock,SiteRule(),Paused(clock));
+        var (server,_)=Open(clock,SiteRule(),Paused(clock),taskDeviationPromptsEnabled:true);
         using var owned=server;
         await server.Handle(new(){Command=Command.AgentPulse,Agent=new(null,false,0,"Edge")},true);
         var ticket=Plans.ContinuationFor((await server.Desired()).Web,Url(Second));
@@ -218,7 +218,7 @@ namespace Aict.Core.Tests;
 
     [TestMethod] public async Task SearchResultDoesNotCountAsTheNextRecommendation(){
         var clock=new Clock();
-        var (server,_)=Open(clock,SiteRule());
+        var (server,_)=Open(clock,SiteRule(),taskDeviationPromptsEnabled:true);
         using var owned=server;
         for(int second=0;second<=10;second++){
             clock.Uptime=second*1000;
@@ -270,7 +270,7 @@ namespace Aict.Core.Tests;
 
     [TestMethod] public async Task EmbeddedConfirmationRequiresTheCurrentlyVisiblePage(){
         var clock=new Clock();
-        var (server,_)=Open(clock,SiteRule(),Paused(clock));
+        var (server,_)=Open(clock,SiteRule(),Paused(clock),taskDeviationPromptsEnabled:true);
         using var owned=server;
         await server.Handle(new(){Command=Command.AgentPulse,Agent=new(null,false,0,"ChatGPTIab")},true);
         var ticket=Plans.ContinuationFor((await server.Desired()).Web,Url(Second));
@@ -340,7 +340,7 @@ namespace Aict.Core.Tests;
 
     [TestMethod] public async Task SecondClearlyUnrelatedVideoStopsImmediatelyAfterObservedPlayback() {
         var clock=new Clock();
-        var (server,database)=Open(clock,SiteRule());
+        var (server,database)=Open(clock,SiteRule(),taskDeviationPromptsEnabled:true);
         using(server){
             await SetTask(server);
             for(int second=0;second<=9;second++){
@@ -366,7 +366,7 @@ namespace Aict.Core.Tests;
             Assert.IsTrue(feedback.Ok);
             Assert.IsTrue(Denied((await server.Desired()).Web,Url(Second)),"feedback cannot end the current lock");
         }
-        using var recovered=new Authority(StateRepository.OpenExisting(database),clock,[]);
+        using var recovered=new Authority(StateRepository.OpenExisting(database),clock,[],taskDeviationPromptsEnabled:true);
         Assert.IsTrue(Denied((await recovered.Desired()).Web,Url(Second)),"lock must persist across restart");
         await recovered.Handle(new() {Command=Command.AgentPulse,Agent=new(null,false,0,"ChatGPTIab")},true);
         var view=await recovered.Handle(new() {Command=Command.ManualViewingPulse,
@@ -378,7 +378,7 @@ namespace Aict.Core.Tests;
 
     [TestMethod] public async Task WorksWithoutStartingOrNamingATaskAndRemembersFeedback() {
         var clock=new Clock();
-        var (server,_)=Open(clock,SiteRule());
+        var (server,_)=Open(clock,SiteRule(),taskDeviationPromptsEnabled:true);
         using var owned=server;
         var defaults=(await server.Handle(new())).Status!.Focus!;
         Assert.AreEqual("",defaults.Task);
@@ -408,6 +408,41 @@ namespace Aict.Core.Tests;
         Assert.IsFalse(Denied(released.BrowserPlan!,Url(Second)));
     }
 
+    [TestMethod] public async Task DefaultObserveModeClearsLegacyPauseAndKeepsVideoClassification(){
+        var clock=new Clock();
+        var rule=SiteRule() with {DailyQuota=TimeSpan.FromSeconds(5)};
+        var (server,database)=Open(clock,rule,Paused(clock));
+        using(server){
+            var initial=await server.Handle(new());
+            Assert.AreEqual(FocusMode.Observe,initial.Status!.Focus!.Mode);
+            Assert.IsNull(initial.Status.Focus.LockedUntilUtc);
+            Assert.IsFalse(Denied((await server.Desired()).Web,Url(First)));
+            for(int second=0;second<=9;second++){
+                clock.Uptime=second*1000;
+                await Sample(server,Url(First),"搞笑实况");
+            }
+            clock.Uptime=10000;
+            var continued=await Sample(server,Url(Second),"游戏名场面：搞笑实况");
+            Assert.IsNull(continued.Focus!.LockedUntilUtc);
+            Assert.IsTrue(continued.BrowserPlan!.ReviewBilibili);
+            Assert.IsTrue(continued.BrowserPlan.UseStudyLabels);
+            Assert.IsFalse(Denied(continued.BrowserPlan,Url(Second)));
+            Assert.IsTrue((await server.Handle(new(){Command=Command.ReviewFocus,
+                FocusReview=new(continued.Focus.Id,Second,FocusFeedback.Distracting)})).Ok);
+            for(int second=11;second<=15;second++){
+                clock.Uptime=second*1000;
+                await Sample(server,Url(Second),"搞笑实况");
+            }
+            clock.Uptime=16000;
+            var exhausted=await Sample(server,Url(Second),"搞笑实况");
+            Assert.IsNull(exhausted.Focus!.LockedUntilUtc);
+            Assert.IsTrue(Denied(exhausted.BrowserPlan!,Url(Second)));
+            Assert.IsTrue(exhausted.BrowserPlan!.Groups.Any(group=>group.AllowLabeledStudy));
+        }
+        using var restarted=new Authority(StateRepository.OpenExisting(database),clock,[]);
+        Assert.IsNull((await restarted.Handle(new())).Status!.Focus!.LockedUntilUtc);
+    }
+
     [TestMethod] public async Task ContinuesBeyondTheOldTrialAndMigratesTheSavedTask(){
         var clock=new Clock();
         var task=new FocusSession(Guid.NewGuid(),"Excel XLOOKUP","https://study.invalid/sheet",
@@ -417,7 +452,7 @@ namespace Aict.Core.Tests;
             clock.Uptime=3*60*60*1000;
             var ready=(await server.Handle(new())).Status!.Focus!;
             Assert.AreEqual(task.Task,ready.Task);
-            Assert.AreEqual(FocusMode.Intervene,ready.Mode);
+            Assert.AreEqual(FocusMode.Observe,ready.Mode);
         }
         using var restarted=new Authority(StateRepository.OpenExisting(database),clock,[]);
         Assert.AreEqual(task.Task,(await restarted.Handle(new())).Status!.Focus!.Task);

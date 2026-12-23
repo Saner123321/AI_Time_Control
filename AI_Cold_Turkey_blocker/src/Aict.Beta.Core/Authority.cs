@@ -9,6 +9,7 @@ public sealed class Authority:IDisposable {
     EngineSnapshot state;long revision,lastTick,lastAwake,lastAgent=-100000,lastPersist;readonly long started;AgentSample? agent;bool reportedAgentHealthy;long? lossSince;DateTimeOffset? gapSince;long gapTicks,gapReportAt,lastSlowCommit;
     readonly Dictionary<string,(BrowserSample Sample,long Tick,long AwakeTick)> browsers=[];readonly BrowserReadinessTracker networkReadiness=new();ImmutableArray<BrowserNetworkState> networkStates=[];
     readonly AdaptiveFocus focus=new();
+    readonly FocusMode continuousFocusMode;
     readonly Func<RewardWindows?> rewardWindows;
     readonly VideoStudyCatalog? study;
     readonly VideoStudyCatalog youtube;
@@ -20,7 +21,8 @@ public sealed class Authority:IDisposable {
     public Authority(StateRepository repository,IClock clock,IEnumerable<string> essentialIds,Action<string,object>? log=null,Action<ActivityFrame>? recordActivity=null,DateTimeOffset? trialEndsUtc=null,bool restrictApplicationAllowlist=false,IEnumerable<ActivityCounter>? legacyActivity=null,
         Func<string,CancellationToken,Task<VideoStudyMetadata?>>? studyLookup=null,CancellationToken studyStop=default,
         RewardWindows? rewardWindows=null,Func<RewardWindows?>? rewardConfiguration=null,
-        Func<string,CancellationToken,Task<VideoStudyMetadata?>>? youtubeLookup=null) {
+        Func<string,CancellationToken,Task<VideoStudyMetadata?>>? youtubeLookup=null,bool taskDeviationPromptsEnabled=false) {
+        continuousFocusMode=taskDeviationPromptsEnabled?FocusMode.Intervene:FocusMode.Observe;
         this.rewardWindows=rewardConfiguration??(()=>rewardWindows);
         if(studyLookup is not null)study=new(studyLookup,BilibiliStudyEvidence.Classify,studyStop);
         youtube=new(youtubeLookup??YouTubeReview.ReadMetadata,YouTubeReview.Classify,studyStop);
@@ -78,10 +80,10 @@ public sealed class Authority:IDisposable {
     void EnsureContinuousFocus(){
         if(TrialExpired || state.UninstallReady)return;
         if(state.Focus is {} existing){
-            if(existing.EndsUtc is not null || existing.Mode!=FocusMode.Intervene)
-                state=state with {Focus=existing with {EndsUtc=null,Mode=FocusMode.Intervene}};
+            if(existing.EndsUtc is not null || existing.Mode!=continuousFocusMode)
+                state=state with {Focus=existing with {EndsUtc=null,Mode=continuousFocusMode}};
         }else if(state.Policy.Groups.Any(BilibiliPlayback.HasSiteScope)){
-            state=state with {Focus=new(Guid.NewGuid(),"",null,FocusMode.Intervene,null,5)};
+            state=state with {Focus=new(Guid.NewGuid(),"",null,continuousFocusMode,null,5)};
         }
     }
     FocusStatus? CurrentFocus()=>FocusActive ? focus.Status(state.Focus!,state.Clock.Reading) : null;

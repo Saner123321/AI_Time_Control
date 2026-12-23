@@ -59,7 +59,7 @@ internal sealed partial class AdaptiveFocus {
         && state.Focus is {} session
         && (state.Policy.Groups.Any(BilibiliPlayback.HasSiteScope) || Locked(session, state.Clock.Reading));
 
-    public static bool Locked(FocusSession session, ClockReading clock) => session.LockedUntilUtc is {} until
+    public static bool Locked(FocusSession session, ClockReading clock) => session.Mode==FocusMode.Intervene && session.LockedUntilUtc is {} until
         && (clock.EffectiveUtc < until || !clock.Trusted);
 
     public static string TaskKey(string task) => PolicyJson.Sha256(string.Join("|", Tokens(task).Order(StringComparer.Ordinal)) + "|" + task.Trim().ToLowerInvariant());
@@ -100,9 +100,10 @@ internal sealed partial class AdaptiveFocus {
         bool locked = Locked(session, clock);
         // The installed 0.7.0 reader uses endsUtc to expire its local preview suppression
         // after losing contact. Refresh this short lease without imposing a session deadline.
-        return new(session.Id, session.Task, session.ReturnUrl, FocusMode.Intervene, clock.EffectiveUtc.AddSeconds(5),
+        return new(session.Id, session.Task, session.ReturnUrl, session.Mode, clock.EffectiveUtc.AddSeconds(5),
             locked ? session.LockedUntilUtc : null, locked ? "Redirect" : decision,
-            locked ? "检测到连续娱乐或你曾标记的刷偏内容。可以先回到原任务。" : explanation,
+            locked ? "检测到连续娱乐或你曾标记的刷偏内容。可以先回到原任务。" :
+            session.Mode==FocusMode.Observe ? "偏离提醒已关闭，按视频分类和现有规则观看。" : explanation,
             seen?.Key, seen?.Title);
     }
 
@@ -150,7 +151,7 @@ internal sealed partial class AdaptiveFocus {
             awake, playing, played, afterWatching, searchResult, counted, risk, content);
         if (Locked(session, clock)) return session;
         bool early = content == Content.LearnedEntertainment && (!same || previous!.Kind != Content.LearnedEntertainment);
-        bool redirect = continuedVideo!=key && (early || (content is Content.Entertainment or Content.LearnedEntertainment)
+        bool redirect = session.Mode==FocusMode.Intervene && continuedVideo!=key && (early || (content is Content.Entertainment or Content.LearnedEntertainment)
             && (afterWatching && risk >= 3 || played >= 120_000));
         (decision, explanation) = (redirect,content) switch {
             (true, _) => ("WouldRedirect", content == Content.LearnedEntertainment
