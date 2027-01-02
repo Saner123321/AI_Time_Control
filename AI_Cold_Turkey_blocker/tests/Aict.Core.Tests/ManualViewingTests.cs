@@ -17,6 +17,7 @@ namespace Aict.Core.Tests;
     [TestMethod]
     [DataRow(EmbeddedBrowserClient.ChatGpt)]
     [DataRow(EmbeddedBrowserClient.Harness)]
+    [DataRow(EmbeddedBrowserClient.OpenCode)]
     public async Task InnerBrowserUsesOnlyTheActiveSlotAndReceivesAMaskAtItsLimit(string client){
         var clock=new Clock();using var server=New(clock);
         var morning=new QuotaSlot(Guid.NewGuid(),600,690,TimeSpan.FromSeconds(3),"上午");

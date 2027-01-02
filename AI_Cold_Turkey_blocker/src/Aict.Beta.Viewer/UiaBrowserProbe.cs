@@ -36,6 +36,11 @@ internal static class UiaBrowserProbe {
 
     static BrowserProbeResult Read(IntPtr window,int pid,Rectangle owner,Stopwatch watch,string client){
         var result=new BrowserProbeResult{Provider="uia",Client=client,Window=window.ToInt64(),Pid=pid,OwnerX=owner.X,OwnerY=owner.Y,OwnerWidth=owner.Width,OwnerHeight=owner.Height};
+        if(client==EmbeddedBrowserClient.OpenCode){
+            try{ReadOpenCode(AutomationElement.FromHandle(window),owner,result,watch);}
+            catch(Exception ex)when(IsProviderError(ex)){result.DocumentReadErrors++;result.State="committed_document_url_unavailable";}
+            return result;
+        }
         var handles=client==EmbeddedBrowserClient.Harness?[]:ManualBrowserProbe.RendererWindows(window).Take(4).ToArray();
         var roots=handles.Length==0?new[]{window}:handles;
         result.CandidateWindows=roots.Length;
@@ -53,6 +58,56 @@ internal static class UiaBrowserProbe {
         if(client==EmbeddedBrowserClient.Harness&&result.ShellComplete&&result.BrowserViewports.Count==0)
             result.State="browser_pane_collapsed";
         return result;
+    }
+
+    // Rune renders the remote page as an image. Only use the display button
+    // in the same panel as that image, never a draft editor or chat contents.
+    static void ReadOpenCode(AutomationElement root,Rectangle owner,BrowserProbeResult result,Stopwatch watch){
+        result.Provider="uia-opencode";
+        result.State="committed_document_url_unavailable";
+        var walker=TreeWalker.RawViewWalker;
+        IEnumerable<AutomationElement> Children(AutomationElement parent){
+            int count=0;
+            for(var child=walker.GetFirstChild(parent);child!=null;child=walker.GetNextSibling(child)){
+                if(watch.ElapsedMilliseconds>=BudgetMs||++count>MaxChildren){result.Truncated=true;yield break;}
+                if(!child.Current.IsOffscreen)yield return child;
+            }
+        }
+        if(root.Current.FrameworkId!="Rune"||root.Current.ClassName!="RuneWindow")return;
+        var panel=root;
+        foreach(string id in new[]{"rune-frame","zoom","zoomed","window-column","side-region","side-panel","side-body","pane-side","pane-panel-side"}){
+            panel=Children(panel).FirstOrDefault(e=>e.Current.AutomationId==id);
+            if(panel==null){
+                if(result.ApplicationShells>0&&!result.Truncated){result.ShellComplete=true;result.State="browser_pane_collapsed";}
+                return;
+            }
+            if(id=="window-column")result.ApplicationShells++;
+        }
+        var children=Children(panel).ToArray();
+        if(result.Truncated)return;
+        var surface=children.SingleOrDefault(e=>e.Current.AutomationId=="browser-surface"&&e.Current.ControlType==ControlType.Image);
+        if(surface==null){result.ShellComplete=true;result.State="browser_pane_collapsed";return;}
+        var box=ScreenBounds(surface.Current.BoundingRectangle,owner);
+        if(box.Width<160||box.Height<100){result.State="browser_pane_collapsed";return;}
+        result.BrowserViewports.Add(Surface(box));
+        var address=children.SingleOrDefault(e=>e.Current.AutomationId=="browser-address"&&e.Current.ControlType==ControlType.Button);
+        if(address!=null){
+            var bar=ScreenBounds(address.Current.BoundingRectangle,owner);
+            var parts=Children(address).Where(e=>e.Current.ControlType==ControlType.Text).Select(e=>e.Current.Name).ToArray();
+            if(!result.Truncated&&OpenCodePage(bar,box,parts) is {} url){
+                result.Pages.Add(new(){Url=url,X=box.X,Y=box.Y,Width=box.Width,Height=box.Height});
+                result.DocumentsExamined++;
+            }
+        }
+        ManualBrowserProbe.FinishObservation(result,new[]{box});
+    }
+
+    internal static string OpenCodePage(Rectangle bar,Rectangle box,string[] parts){
+        if(bar.IsEmpty||bar.Bottom>box.Top||bar.Left<box.Left||bar.Right>box.Right||
+           parts.Length<2||parts[0] is not ("http://" or "https://")||string.IsNullOrWhiteSpace(parts[1]))return null;
+        var text=string.Concat(parts);
+        if(text.Contains('…')||text.Any(char.IsControl))return null;
+        return ManualBrowserProbe.WebUrl(text);
     }
 
     static void Scan(AutomationElement root,Rectangle owner,BrowserProbeResult result,List<Rectangle> documents,List<Tab> tabs,Stopwatch watch,ref int visited,ref Rectangle restoreSplit){

@@ -20,6 +20,13 @@ internal static class ViewerSelfTest {
         Directory.CreateDirectory(folder);Application.EnableVisualStyles();var cases=new List<string>();Check(AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),new IntPtr(-4)),"DPI coordinate mode");cases.Add("per_monitor_v2_coordinates");
         var group=new RuleGroup{Id=Guid.NewGuid(),Name="夹具规则",WebsiteMode=TargetMode.BlockSelected,WebsiteDomains=["example.invalid"],WebsiteExceptions=["example.invalid/lesson"],AlwaysBlock=true};var policy=new PolicyConfiguration{Groups=[group]};
         var active=new WebPlan([new(group.Id,group.WebsiteMode,group.WebsiteDomains,group.WebsiteExceptions,[BlockReason.Always],group.Name,["按规则持续封锁"])],true);
+        var address=new Rectangle(660,116,1110,35);
+        var webImage=new Rectangle(520,162,1390,967);
+        Check(UiaBrowserProbe.OpenCodePage(address,webImage,["https://","example.com","/watch?v=123"])=="https://example.com/watch?v=123","OpenCode address pieces");
+        Check(UiaBrowserProbe.OpenCodePage(address,webImage,["https://","user@example.com","/"])==null
+            &&UiaBrowserProbe.OpenCodePage(address,webImage,["https://","example.com","/…"])==null
+            &&UiaBrowserProbe.OpenCodePage(address,new Rectangle(0,162,480,967),["https://","example.com"])==null,"OpenCode invalid or unrelated surface");
+        cases.Add("opencode_display_address_and_surface");
         var p=ManualViewingRules.Decide(active,policy,["https://example.invalid/watch","https://example.invalid/lesson"]);Check(p.Pages[0].Denied&&!p.Pages[1].Denied,"rules and exceptions");cases.Add("shared_rules_and_exceptions");
         RefreshSelfTest.Run(cases,p);
         var maximizedWindow=new Rectangle(0,0,1920,1140);
